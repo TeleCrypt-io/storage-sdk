@@ -25,7 +25,7 @@ import {
   type MatrixEvent,
   UNSTABLE_MSC3089_BRANCH,
 } from "matrix-js-sdk";
-import { deleteOwnedMedia } from "../media.js";
+import { redactFile } from "../media.js";
 import { validateMatrixEventId } from "./constants.js";
 import {
   FileTooLargeError,
@@ -1686,29 +1686,6 @@ export async function renameFile(
   }, "settled-mutation");
 }
 
-async function deleteFileMedia(
-  storage: TeleCryptIOStorage,
-  mediaIds: readonly string[],
-  signal?: AbortSignal,
-): Promise<void> {
-  const client = storage.getClient();
-  try {
-    await withRateLimitRetry(
-      () =>
-        withMatrixMutationAbort(
-          () => deleteOwnedMedia(client, mediaIds, signal),
-          signal,
-          "delete file media",
-        ),
-      signal,
-    );
-  } catch (error) {
-    if (error instanceof MutationOutcomeUnknownError) throw error;
-    if (signal?.aborted) throw new StorageError("operation cancelled");
-    throw new StorageError("delete file media failed", { cause: error });
-  }
-}
-
 export async function deleteFile(
   storage: TeleCryptIOStorage,
   treeId: string,
@@ -1744,19 +1721,11 @@ export async function deleteFile(
     if (typeof mediaId !== "string" || mediaId.length === 0) {
       throw new StorageError("encrypted file has no media identifier");
     }
-    try {
-      await deleteFileMedia(storage, [mediaId], signal);
-    } catch (error) {
-      if ((await storage.getOriginalFileEventState(tree.id, fileId)).redacted) {
-        return { id: fileId, deleted: true };
-      }
-      throw error;
-    }
-    const completedIds = [mediaId];
+    const completedIds: string[] = [];
     try {
       await withRateLimitRetry(
         () => withMatrixMutationAbort(
-          () => storage.getClient().redactEvent(tree.id, fileId),
+          () => redactFile(storage.getClient(), tree.id, fileId, mediaId, signal),
           signal,
           "delete original file message",
         ),
@@ -1764,25 +1733,17 @@ export async function deleteFile(
       );
       completedIds.push(fileId);
     } catch (error) {
-      let redacted = false;
-      let readbackError: unknown;
       try {
-        redacted = (await storage.getOriginalFileEventState(tree.id, fileId)).redacted;
-      } catch (failure) {
-        readbackError = failure;
+        if ((await storage.getOriginalFileEventState(tree.id, fileId)).redacted) {
+          return { id: fileId, deleted: true };
+        }
+      } catch (readbackError) {
+        throw new StorageError("file redaction failed and its state could not be verified; retry with the original file ID", {
+          cause: new AggregateError([error, readbackError], "redaction and readback failed"),
+        });
       }
-      if (redacted) {
-        return { id: fileId, deleted: true };
-      }
-      const cause = readbackError === undefined
-        ? error
-        : new AggregateError([error, readbackError], "redaction failed and file state could not be verified");
-      throw new MutationPartialError(
-        "delete file",
-        completedIds,
-        "file media was deleted; retry with the original file ID to redact its message",
-        { cause },
-      );
+      if (error instanceof MutationOutcomeUnknownError) throw error;
+      throw new StorageError("file redaction failed; retry with the original file ID", { cause: error });
     }
     try {
       await waitForCondition(

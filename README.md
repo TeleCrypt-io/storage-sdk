@@ -180,9 +180,15 @@ message. Upstream defaults do not give Viewers that permission; a preserved cust
 configuration may. Storage uses the current Matrix capability to show the action, while Matrix
 remains authoritative when it is attempted. Confirmed redaction of the original file message
 removes it from Storage views and backup settlement. Deletion removes the encrypted media object
-before redacting that message and requires TeleCrypt's Synapse storage extension; stock Synapse
+through standard Matrix redactions and requires TeleCrypt's controller for media deletion; stock Synapse
 cannot provide that deletion contract. Delete files before their folders or vaults because folders
 and vaults must be empty.
+
+Attachment redactions carry `io.telecrypt.media_id` with the opaque local media ID
+from the MXC URI. Partial uploads with an acknowledged attachment use the same path.
+If no attachment event was acknowledged, keep the partial upload receipt: orphan
+media cleanup is deferred until after launch, and `cleanupFileUpload` reports that
+limitation without sending a deletion request.
 
 ## Source repositories
 

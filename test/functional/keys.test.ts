@@ -13,6 +13,7 @@ it("uses the public Safe API for confirmation, existing-key recovery and ordinar
   let fresh: TeleCryptIOStorage | undefined;
   let vaultId: string | undefined;
   let mediaId: string | undefined;
+  let attachmentId: string | undefined;
   try {
     expect(await original.keySafe.getStatus()).toEqual({ state: "setup-required" });
     const { recoveryKey } = await original.keySafe.setup();
@@ -26,6 +27,7 @@ it("uses the public Safe API for confirmation, existing-key recovery and ordinar
     vaultId = vault.id;
     const bytes = new TextEncoder().encode("public API recovery bytes");
     const file = await uploadFile(original, vault.id, "private.txt", bytes, "text/plain");
+    attachmentId = file.id;
     mediaId = (await original.getOriginalFileEvent(vault.id, file.id)).getContent().file.url;
     await original.waitForKeyBackup(vault.id, file.id);
     await original.waitForKeyBackup(vault.id);
@@ -52,15 +54,15 @@ it("uses the public Safe API for confirmation, existing-key recovery and ordinar
   } finally {
     // If an assertion failed after the original crypto engine stopped, use
     // this test owner's ordinary APIs to remove its known media and room.
-    const request = async (path: string, body: object) => {
+    const request = async (path: string, body: object, method = "POST") => {
       const response = await fetch(`http://localhost:8008${path}`, {
-        method: "POST", headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
+        method, headers: { Authorization: `Bearer ${user.accessToken}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       if (!response.ok) throw new Error(`cleanup failed: ${response.status} ${await response.text()}`);
     };
     try {
-      if (mediaId) await request("/_matrix/client/unstable/io.telecrypt.storage/delete_media", { media_ids: [mediaId] });
+      if (mediaId && vaultId && attachmentId) await request(`/_matrix/client/v3/rooms/${encodeURIComponent(vaultId)}/redact/${encodeURIComponent(attachmentId)}/cleanup`, { "io.telecrypt.media_id": mediaId.split("/").at(-1) }, "PUT");
       if (vaultId) for (const action of ["leave", "forget"]) await request(`/_matrix/client/v3/rooms/${encodeURIComponent(vaultId)}/${action}`, {});
     } finally {
       fresh?.getClient().stopClient();

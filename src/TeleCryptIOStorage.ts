@@ -60,7 +60,7 @@ import { ConditionTimeoutError, waitForCondition } from "./core/poll.js";
 import { isTreeDeleted } from "./deletion-markers.js";
 import { DecryptionKeySafe, type KeySafePersistenceOptions } from "./key-safe.js";
 import { prepareReaderHistorySharing } from "./sharing.js";
-import { deleteOwnedMedia } from "./media.js";
+import { redactFile } from "./media.js";
 
 export interface TreeSpace {
   readonly id: string;
@@ -1381,7 +1381,7 @@ export class TeleCryptIOStorage {
         throw new MutationOutcomeUnknownError("file upload", { cause: error });
       }
       let cause = error;
-      if (rejected) {
+      if (rejected && fileId) {
         try {
           await this.cleanupFileUpload(treeId, mediaId, fileId);
         } catch (cleanupError) {
@@ -1394,7 +1394,9 @@ export class TeleCryptIOStorage {
       throw new MutationPartialError(
         "file upload",
         fileId ? [mediaId, fileId] : [mediaId],
-        `upload outcome needs reconciliation in ${treeId}; keep these media and attachment IDs and use cleanupFileUpload before uploading again`,
+        fileId
+          ? `upload outcome needs reconciliation in ${treeId}; keep these media and attachment IDs and use cleanupFileUpload before uploading again`
+          : "upload has no acknowledged attachment event; retain the media receipt; orphan cleanup is deferred until after launch",
         {
           cause,
           treeId,
@@ -1408,6 +1410,7 @@ export class TeleCryptIOStorage {
    * Discards a partial upload using its MutationPartialError.completedIds:
    * [mediaId, fileId?]. Explicit cleanup also covers an unacknowledged listing.
    * Keep the same IDs after failure and retry this operation, not the upload.
+   * Without an acknowledged attachment event, orphan cleanup is deferred.
    */
   async cleanupFileUpload(
     treeId: string,
@@ -1417,7 +1420,8 @@ export class TeleCryptIOStorage {
   ): Promise<void> {
     validateMatrixRoomId(treeId);
     if (!/^mxc:\/\/[^/]+\/[^/?#]+$/u.test(mediaId)) throw new StorageError("invalid media identifier");
-    if (fileId !== undefined) validateMatrixEventId(fileId, "file upload event ID");
+    if (fileId === undefined) throw new StorageError("upload has no acknowledged attachment event; orphan cleanup is deferred until after launch");
+    validateMatrixEventId(fileId, "file upload event ID");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), matrixRequestTimeout(options) ?? MATRIX_HTTP_TIMEOUT_MS);
     const abort = (): void => controller.abort(options?.signal?.reason);
@@ -1448,13 +1452,13 @@ export class TeleCryptIOStorage {
           }
         }
         if (controller.signal.aborted) throw new StorageError("operation cancelled");
-        await deleteOwnedMedia(this.client, [mediaId], controller.signal);
+        if (attachment && !attachment.isRedacted()) {
+          await withMatrixMutationAbort(() => redactFile(this.client, treeId, fileId, mediaId, controller.signal), controller.signal);
+        }
         if (listing && !listing.isRedacted()) {
           await withMatrixMutationAbort(() => this.client.redactEvent(treeId, listing!.getId()!), controller.signal);
         }
-        if (attachment && !attachment.isRedacted()) {
-          await withMatrixMutationAbort(() => this.client.redactEvent(treeId, fileId!), controller.signal);
-        }
+
         if (fileId) this.fileNames.delete(this.fileNameKey(treeId, fileId));
       })(), controller.signal, () => new MutationOutcomeUnknownError("file upload cleanup"));
     } finally {

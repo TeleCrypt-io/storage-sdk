@@ -83,6 +83,7 @@ function makeFixture(
   } as unknown as TreeSpace;
 
   const client: Record<string, unknown> = {
+    makeTxnId: () => "txn",
     getUserId: () => "@cross-client:example.test",
     getDomain: () => "example.test",
     getRoom: (roomId: string) => (roomId === ROOM_ID ? room : null),
@@ -90,6 +91,7 @@ function makeFixture(
     unstableGetFileTreeSpace: () => tree,
     http: {
       authedRequest: vi.fn(async (_method: string, path: string) => {
+        if (path.includes("/redact/")) shared.redacted = true;
         if (path === "/joined_rooms") return { joined_rooms: [ROOM_ID] };
         if (path.endsWith("/members")) {
           return {

@@ -192,7 +192,13 @@ describe("encrypted storage names", () => {
     const storage = new TeleCryptIOStorage(test.client as never);
     const tree = await storage.createTree("My private vault");
 
-    expect(test.client.createRoom).toHaveBeenCalledWith(expect.objectContaining({ name: "Encrypted storage" }));
+    expect(test.client.createRoom).toHaveBeenCalledWith(expect.objectContaining({
+      name: "Encrypted storage",
+      initial_state: expect.arrayContaining([{
+        type: "org.matrix.msc3088.purpose", state_key: "org.matrix.msc3089.data_tree",
+        content: { "org.matrix.msc3088.enabled": true },
+      }]),
+    }));
     expect(JSON.stringify(test.client.createRoom.mock.calls[0]?.[0])).not.toContain("My private vault");
     expect(test.sentMessages[0]).toMatchObject({
       roomId: ROOM_ID,

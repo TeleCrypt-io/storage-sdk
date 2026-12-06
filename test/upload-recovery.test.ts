@@ -30,6 +30,7 @@ function fixture() {
     id: treeId, getDirectories: () => [], listFiles: () => [], getFile: () => null,
   };
   const client = {
+    makeTxnId: () => "txn",
     getUserId: () => owner,
     unstableGetFileTreeSpace: () => tree,
     getRoom: () => ({ currentState: { getStateEvents: (type: string, stateKey = "") => {
@@ -55,7 +56,7 @@ function fixture() {
       if (id === "$listing") listingRedacted = true;
       return { event_id: "$redaction" };
     }),
-    http: { authedRequest: vi.fn(async () => { mediaExists = false; return {}; }) },
+    http: { authedRequest: vi.fn(async () => { mediaExists = false; attachmentRedacted = true; return { event_id: "$redaction" }; }) },
   };
   const storage = new TeleCryptIOStorage(client as never);
   vi.spyOn(storage, "refreshRoomState").mockResolvedValue(undefined);
@@ -132,16 +133,17 @@ describe("partial upload recovery", () => {
     await expect(f.upload()).rejects.toThrow("file upload was rejected; uploaded media and attachment were removed");
     expect(f.state()).toMatchObject({ mediaExists: false, attachmentRedacted: true, listed: false });
     expect(f.client.http.authedRequest).toHaveBeenCalledExactlyOnceWith(
-      "POST", "/io.telecrypt.storage/delete_media", undefined, { media_ids: [mediaId] },
-      expect.objectContaining({ prefix: "/_matrix/client/unstable" }),
+      "PUT", `/rooms/${encodeURIComponent(treeId)}/redact/${encodeURIComponent(fileId)}/txn`, undefined, { "io.telecrypt.media_id": "media" },
+      expect.objectContaining({ prefix: "/_matrix/client/v3" }),
     );
   });
 
-  it("compensates media when the attachment is definitively rejected", async () => {
+  it("retains an orphan receipt when the attachment is definitively rejected", async () => {
     const f = fixture();
     f.client.sendMessage.mockRejectedValue(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
-    await expect(f.upload()).rejects.toThrow("file upload was rejected");
-    expect(f.state()).toMatchObject({ mediaExists: false, attachmentExists: false });
+    await expect(f.upload()).rejects.toMatchObject({ name: "MutationPartialError", completedIds: [mediaId] });
+    expect(f.state()).toMatchObject({ mediaExists: true, attachmentExists: false });
+    expect(f.client.http.authedRequest).not.toHaveBeenCalled();
     expect(f.client.redactEvent).not.toHaveBeenCalled();
   });
 
@@ -158,7 +160,7 @@ describe("partial upload recovery", () => {
     expect(f.state()).toMatchObject({ mediaExists: false, attachmentRedacted: true });
     expect(f.client.uploadContent).toHaveBeenCalledTimes(1);
     expect(f.client.sendMessage).toHaveBeenCalledTimes(1);
-    expect(f.client.redactEvent).toHaveBeenCalledTimes(1);
+    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(2);
   });
 
   it("never compensates an ambiguous accepted listing until explicitly requested", async () => {
@@ -173,6 +175,18 @@ describe("partial upload recovery", () => {
     expect(f.state()).toMatchObject({ mediaExists: false, attachmentRedacted: true, listingRedacted: true });
   });
 
+  it("retries interrupted listing cleanup after the attachment redaction completed", async () => {
+    const f = fixture();
+    f.client.sendStateEvent.mockImplementation(async () => { f.list(); throw new Error("response lost"); });
+    await expect(f.upload()).rejects.toBeInstanceOf(MutationPartialError);
+    f.client.redactEvent.mockRejectedValueOnce(new Error("listing redaction unavailable"));
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId, fileId)).rejects.toThrow("listing redaction unavailable");
+    expect(f.state()).toMatchObject({ attachmentRedacted: true, mediaExists: false, listingRedacted: false });
+    await f.storage.cleanupFileUpload(treeId, mediaId, fileId);
+    expect(f.state().listingRedacted).toBe(true);
+    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(1);
+  });
+
   it("retains the known media ID when the attachment outcome is unknown", async () => {
     const f = fixture();
     f.client.sendMessage.mockRejectedValue(new Error("response lost"));
@@ -180,8 +194,9 @@ describe("partial upload recovery", () => {
       name: "MutationPartialError", completedIds: [mediaId], treeId,
     });
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
-    await f.storage.cleanupFileUpload(treeId, mediaId);
-    expect(f.state().mediaExists).toBe(false);
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).rejects.toThrow("orphan cleanup is deferred");
+    expect(f.state().mediaExists).toBe(true);
+    expect(f.client.http.authedRequest).not.toHaveBeenCalled();
   });
 
   it("retains IDs after a server-side timeout instead of deleting uncertain accepted work", async () => {
