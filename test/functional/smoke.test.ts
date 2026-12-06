@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { registerTestUser } from "../harness/users";
 import { createTestClient, stopTestClient } from "../harness/clients";
 import { waitFor } from "../harness/waitFor";
+import { TeleCryptIOStorage } from "../../src/TeleCryptIOStorage.js";
 
 describe("smoke", () => {
   it("two users, create tree, invite, join", async () => {
@@ -12,7 +13,7 @@ describe("smoke", () => {
     const bob = await createTestClient(bobUser);
 
     try {
-      const tree = await alice.unstableCreateFileTree("smoke");
+      const tree = await new TeleCryptIOStorage(alice).createTree("smoke");
       expect(tree.id).toBeTruthy();
       expect(typeof tree.id).toBe("string");
 
