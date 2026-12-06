@@ -190,6 +190,11 @@ If no attachment event was acknowledged, keep the partial upload receipt: orphan
 media cleanup is deferred until after launch, and `cleanupFileUpload` reports that
 limitation without sending a deletion request.
 
+The disposable functional fixture uses pinned stock Synapse and the published
+controller wheel. MAS provisions its accounts with Synapse's native paid user type.
+Only Cashier's accounting acknowledgement is stubbed on the fixture container network;
+media upload, attachment redaction, physical deletion and journal cleanup are real.
+
 ## Source repositories
 
 - Web application: [`TeleCrypt-io/storage`](https://github.com/TeleCrypt-io/storage)

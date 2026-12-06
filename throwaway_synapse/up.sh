@@ -21,8 +21,9 @@ cd "$(dirname "$0")"
 # shellcheck disable=SC1091
 source ./fixture-common.sh
 
-SYN_GENERATE_IMG="ghcr.io/element-hq/synapse:v1.159.0"
-SYN_IMG="ghcr.io/telecrypt-io/telecrypt-synapse:1.159-tc19"
+SYN_IMG="ghcr.io/element-hq/synapse:v1.166.0@sha256:a307142714681c1e136c100273019f7e9cbf51068e243674b955f2718b3e1b26"
+POLICY_VERSION="0.6.0"
+POLICY_SHA256="6ee23d6904c6ecb40f0b66e6625d52be6608cdbb53f68b9a80add2a8b7749aed"
 MAS_IMG="ghcr.io/element-hq/matrix-authentication-service:1.23.0"
 PROXY_IMG="docker.io/library/caddy:2.11.4-alpine"
 PG_IMG="docker.io/library/postgres:17.11-bookworm"
@@ -62,6 +63,20 @@ if [[ "${1:-}" == "--fresh" ]]; then
 fi
 
 mkdir -p "$DATA/synapse" "$DATA/mas"
+
+# Use the immutable published controller wheel directly on Python's import path.
+# This disposable fixture needs no custom Synapse image or container-time build.
+POLICY_WHEEL="$DATA/telecrypt_tc_controller-${POLICY_VERSION}-py3-none-any.whl"
+if [[ ! -f "$POLICY_WHEEL" ]]; then
+  curl --fail --silent --show-error --location \
+    "https://github.com/TeleCrypt-io/control-plane/releases/download/$POLICY_VERSION/$(basename "$POLICY_WHEEL")" \
+    --output "$POLICY_WHEEL"
+fi
+printf '%s  %s\n' "$POLICY_SHA256" "$POLICY_WHEEL" | sha256sum --check
+if [[ ! -f "$DATA/controller.env" ]]; then
+  printf 'CASHIER_SYNAPSE_TOKEN=%s\n' "$(openssl rand -hex 32)" > "$DATA/controller.env"
+fi
+chmod 600 "$DATA/controller.env"
 if podman_network_exists "$NET"; then
   :
 else
@@ -122,7 +137,7 @@ if [[ ! -f "$DATA/synapse/homeserver.yaml" ]]; then
     -v "$DATA/synapse:/data:Z" \
     -e SYNAPSE_SERVER_NAME=localhost:8008 \
     -e SYNAPSE_REPORT_STATS=no \
-    "$SYN_GENERATE_IMG" generate
+    "$SYN_IMG" generate
 
   echo "==> appending homeserver.extra.yaml + MAS delegation block"
   cat > "$DATA/mas-delegation.yaml" <<EOF
@@ -138,7 +153,7 @@ EOF
     -v "$PWD/homeserver.extra.yaml:/extra.yaml:ro,Z" \
     -v "$DATA/mas-delegation.yaml:/mas-delegation.yaml:ro,Z" \
     --entrypoint /bin/sh \
-    "$SYN_GENERATE_IMG" -c 'printf "\n# ---- throwaway test overrides ----\n" >> /data/homeserver.yaml && cat /extra.yaml >> /data/homeserver.yaml && cat /mas-delegation.yaml >> /data/homeserver.yaml'
+    "$SYN_IMG" -c 'printf "\n# ---- throwaway test overrides ----\n" >> /data/homeserver.yaml && cat /extra.yaml >> /data/homeserver.yaml && cat /mas-delegation.yaml >> /data/homeserver.yaml'
 fi
 
 # ---------------------------------------------------------------------------
@@ -178,6 +193,9 @@ echo "==> starting Synapse ($SYN)"
 podman run -d --name "$SYN" --network "$NET" \
   --no-healthcheck \
   -v "$DATA/synapse:/data:Z" \
+  -v "$POLICY_WHEEL:/tc-controller.whl:ro,Z" \
+  --env-file "$DATA/controller.env" \
+  -e PYTHONPATH=/tc-controller.whl \
   --entrypoint python3 \
   "$SYN_IMG" -m synapse.app.homeserver -c /data/homeserver.yaml
 

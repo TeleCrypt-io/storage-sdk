@@ -1,8 +1,9 @@
 # Appended to the generated homeserver.yaml by up.sh.
 # THROWAWAY TEST CONFIG ONLY — never use these settings on a real server.
 #
-# Purpose: effectively disable every rate limiter, so a functional test suite
-# can create users and exercise it without hitting M_LIMIT_EXCEEDED.
+# The disposable client fixture grants paid capability to its test accounts.
+# Keep native authentication, encryption and the released controller active;
+# relax the ordinary fixture rate limits for the functional workload.
 #
 # NOTE: enable_registration/enable_registration_without_verification are
 # deliberately NOT set here — Synapse refuses to start with
@@ -21,6 +22,18 @@ room_prejoin_state:
     - org.matrix.msc3088.purpose
     - m.space.parent
 
+# Account provisioning remains MAS-owned. Synapse assigns the supported native
+# user type when it provisions each new local test account.
+user_types:
+  extra_user_types: [free, paid, paid_over_quota]
+  default_user_type: paid
+
+modules:
+  - module: tc_controller.TcController
+    config:
+      cashier_internal_url: http://throwaway-proxy:8090
+      pending_deletion_journal_path: /data/pending-deletions.jsonl
+
 # Keep the fixture aligned with the SDK/CLI/Web single product limit.
 max_upload_size: 128M
 
@@ -28,6 +41,9 @@ rc_message:
   per_second: 1000
   burst_count: 1000
 rc_registration:
+  per_second: 1000
+  burst_count: 1000
+rc_room_creation:
   per_second: 1000
   burst_count: 1000
 rc_login:

@@ -28,3 +28,12 @@
 		reverse_proxy throwaway-mas:8080
 	}
 }
+
+# Only the disposable controller's accounting receiver is stubbed. All Matrix
+# uploads, redactions, media deletion and journal cleanup run in real Synapse.
+# This listener stays on the container network; it is not published to the host.
+:8090 {
+	respond /internal/cashier/file_upload_webhook 204
+	respond /internal/cashier/file_delete_webhook 204
+	respond 404
+}
