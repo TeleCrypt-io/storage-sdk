@@ -25,8 +25,9 @@ let stallRequest: ((url: string, method: string) => boolean) | undefined;
 let observedAbort = false;
 let holdRequest: ((url: string) => Promise<void> | undefined) | undefined;
 let blockedBackupToken: string | undefined;
+let blockAllBackups = false;
 let failCleanupRoom: string | undefined;
-afterEach(() => { blockedBackupToken = undefined; failEventId = undefined; failCleanupRoom = undefined; });
+afterEach(() => { blockedBackupToken = undefined; blockAllBackups = false; failEventId = undefined; failCleanupRoom = undefined; });
 
 async function openStorage(user: Awaited<ReturnType<typeof registerTestUser>>) {
   const storage = await TeleCryptIOStorage.create({
@@ -106,7 +107,7 @@ beforeAll(async () => {
         { status: 503, headers: { "content-type": "application/json" } });
     }
     const requestHeaders = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    if (blockedBackupToken && requestHeaders.get("authorization") === `Bearer ${blockedBackupToken}` &&
+    if ((blockAllBackups || (blockedBackupToken && requestHeaders.get("authorization") === `Bearer ${blockedBackupToken}`)) &&
         (init?.method ?? "GET") === "PUT" && url.includes("/room_keys/keys")) {
       return new Response(JSON.stringify({ errcode: "M_UNKNOWN", error: "controlled backup outage" }),
         { status: 503, headers: { "content-type": "application/json" } });
@@ -337,7 +338,9 @@ describe("SDK repair regressions", () => {
      if (outcome === "partial" && args[0] === tree.id && args[3] === file.id) failEventId = file.id;
      return result;
    });
-   blockedBackupToken = secondUser.accessToken;
+   // The original device also receives the new session and can back it up.
+   // Hold every device's backup until the pointer has been replaced.
+   blockAllBackups = true;
    let firstResult: unknown;
    try {
      firstResult = await core.renameFile(second, tree.id, file.id, "first-rename.txt").then((result) => result, (error: unknown) => error);
@@ -359,7 +362,7 @@ describe("SDK repair regressions", () => {
    const secondId = await owner.storage.getFileMetadataEventId(tree.id, file.id);
    const secondRaw = await owner.storage.getClient().fetchRoomEvent(tree.id, secondId!);
    expect(secondRaw.content.session_id).not.toBe(firstSession);
-   blockedBackupToken = undefined;
+   blockAllBackups = false;
    expect(await second.waitForKeyBackup(tree.id, file.id, { metadataEventId: target.metadataEventId })).toBe("backed_up");
    expect((await nativeFetch(backupUrl, { headers })).status).toBe(200);
    client.stopClient();
