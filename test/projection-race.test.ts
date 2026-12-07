@@ -54,6 +54,7 @@ describe("deletion race projection guards", () => {
     const roomId = "!deleted:example.test";
     const tree = treeWithFile(roomId, "$stale");
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRooms: () => [{ roomId }],
       unstableGetFileTreeSpace: vi.fn(() => tree),
     };
@@ -71,6 +72,7 @@ describe("deletion race projection guards", () => {
     const fileId = "$deleted-file";
     const tree = treeWithFile(roomId, fileId);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: encryptedRoom,
       getUserId: () => "@alice:example.test",
       http: { authedRequest: vi.fn().mockResolvedValue([]) },
@@ -94,6 +96,7 @@ describe("deletion race projection guards", () => {
     const fileId = "$active-but-unavailable";
     const tree = treeWithFile(roomId, fileId);
     const storage = new TeleCryptIOStorage({
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: encryptedRoom,
       getUserId: () => "@alice:example.test",
       http: { authedRequest: vi.fn().mockResolvedValue([]) },
@@ -119,6 +122,7 @@ describe("deletion race projection guards", () => {
     const getFile = vi.fn(() => file);
     tree.getFile = getFile;
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: encryptedRoom,
       unstableGetFileTreeSpace: () => tree,
     };
@@ -136,7 +140,7 @@ describe("deletion race projection guards", () => {
   it("keeps a late invite projection out of pending invites", async () => {
     const roomId = "!deleted-invite:example.test";
     const room = { roomId, getMyMembership: vi.fn(() => "invite") };
-    const storage = new TeleCryptIOStorage({ getRooms: () => [room] } as never);
+    const storage = new TeleCryptIOStorage({ getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }), getRooms: () => [room] } as never);
 
     markTreeDeleted(storage.getClient(), roomId);
 

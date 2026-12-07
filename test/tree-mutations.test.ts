@@ -128,7 +128,7 @@ describe("tree mutations", () => {
       createRoom: vi.fn(async () => ({ room_id: child.id })),
       unstableGetFileTreeSpace: (id: string) => id === parent.id ? parent : child,
       http: { authedRequest: vi.fn(async () => []) },
-      getCrypto: () => ({ getDeviceVerificationStatus: async () => ({ signedByOwner: true }) }),
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn(), getDeviceVerificationStatus: async () => ({ signedByOwner: true }) }),
       downloadKeysForUsers: vi.fn(async ([id]: string[]) => ({
         master_keys: { [id]: {} }, self_signing_keys: { [id]: {} }, device_keys: { [id]: { DEVICE: {} } },
       })),
@@ -182,6 +182,7 @@ describe("tree mutations", () => {
     const rooms = [{ roomId: parent.id }];
     const trees = new Map([[parent.id, parent]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => rooms,
@@ -290,6 +291,7 @@ describe("tree mutations", () => {
       throw new Error("unstableCreateFileTree must not be used");
     });
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => rooms,
@@ -314,6 +316,7 @@ describe("tree mutations", () => {
 
   it("rejects unsafe tree names before creating a room", async () => {
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       createRoom: vi.fn(),
     };
@@ -325,6 +328,7 @@ describe("tree mutations", () => {
 
   it("rejects an invalid room identifier before reusing a createRoom response", async () => {
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       createRoom: vi.fn(async () => ({ room_id: "$not-a-room-id" })),
@@ -347,6 +351,7 @@ describe("tree mutations", () => {
     const trees = new Map<string, TreeSpace>();
     let createCount = 0;
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => rooms,
@@ -390,6 +395,7 @@ describe("tree mutations", () => {
     const rooms = [{ roomId: parent.id }];
     const trees = new Map([[parent.id, parent]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => rooms,
@@ -444,6 +450,7 @@ describe("tree mutations", () => {
     } as unknown as TreeSpace;
     const trees = new Map([[parent.id, parent], [child.id, child]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -487,6 +494,7 @@ describe("tree mutations", () => {
     } as unknown as TreeSpace;
     const trees = new Map([[parent.id, parent], [child.id, child]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@viewer:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -525,6 +533,7 @@ describe("tree mutations", () => {
     } as unknown as TreeSpace;
     const trees = new Map([[parent.id, parent], [child.id, child]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -570,6 +579,7 @@ describe("tree mutations", () => {
       room: parentRoom,
     } as unknown as TreeSpace;
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -621,6 +631,7 @@ describe("tree mutations", () => {
     } as unknown as TreeSpace;
     const trees = new Map([[parent.id, parent], [child.id, child]]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -668,6 +679,7 @@ describe("tree mutations", () => {
     const trees = new Map([[parent.id, parent], [child.id, child]]);
     let refreshCount = 0;
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -721,6 +733,7 @@ describe("tree mutations", () => {
       room: parentRoom,
     } as unknown as TreeSpace;
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@alice:example.test",
       getDomain: () => "example.test",
       getRooms: () => [{ roomId: parent.id }, { roomId: child.id }],
@@ -753,6 +766,7 @@ describe("tree mutations", () => {
 
   it.each(["leave", "forget"] as const)("surfaces %s cleanup failures", async (failedStep) => {
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: vi.fn(() => ({ getMyMembership: () => "join" })),
       leave: vi.fn(async () => {
         if (failedStep === "leave") throw new Error("leave failed");

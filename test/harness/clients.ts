@@ -35,6 +35,14 @@ export async function createTestClient(
     });
   });
 
+  // Ordinary fixture accounts need an owner-signed sending device, just like
+  // production accounts after Safe setup. Leave later logins unsigned until
+  // their tests explicitly restore the existing account identity.
+  const crypto = client.getCrypto()!;
+  if (!(await crypto.userHasCrossSigningKeys(user.userId, true))) {
+    await crypto.bootstrapCrossSigning({});
+  }
+
   return client;
 }
 

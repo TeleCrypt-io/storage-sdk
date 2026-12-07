@@ -133,7 +133,7 @@ describe("crypto bootstrap", () => {
     const previous = vi.fn();
     const callbacks = { getSecretStorageKey: previous, cacheSecretStorageKey: vi.fn() };
     const client = {
-      getCrypto: () => ({ getSecretStorageStatus: async () => ({ defaultKeyId, ready: defaultKeyId !== null }) }),
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn(), getSecretStorageStatus: async () => ({ defaultKeyId, ready: defaultKeyId !== null }) }),
       cryptoCallbacks: callbacks,
     };
     const storage = new TeleCryptIOStorage(client as never) as unknown as {

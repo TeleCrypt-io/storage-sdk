@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MatrixEvent } from "matrix-js-sdk";
+import { createClient, MatrixEvent } from "matrix-js-sdk";
 import {
   AllDevicesIsolationMode,
   EventShieldColour,
@@ -200,6 +200,56 @@ afterAll(async () => {
 }, 120000);
 
 describe("Matrix device trust and Storage metadata authorship", () => {
+  it.each(["constructor", "create", "createFromOidc"] as const)(
+    "%s shares new keys with owner-signed devices and withholds them from unsigned devices by default",
+    async (entryPoint) => {
+      const senderUser = await loginNewDevice(owner.user);
+      let sender: TeleCryptIOStorage;
+      if (entryPoint === "constructor") {
+        const client = createClient({
+          baseUrl: "http://localhost:8008", ...senderUser, cryptoCallbacks: {},
+        });
+        await client.initRustCrypto({ useIndexedDB: false });
+        try {
+          sender = new TeleCryptIOStorage(client, { persistentCryptoStore: false });
+        } catch (error) {
+          client.stopClient();
+          throw error;
+        }
+        clients.push(sender);
+        await sender.startSync();
+      } else {
+        sender = await TeleCryptIOStorage[entryPoint]({
+          ...senderUser, baseUrl: "http://localhost:8008", serverName: "localhost:8008",
+          persistentCryptoStore: false,
+        });
+        clients.push(sender);
+      }
+      await sender.keySafe.restore(owner.recoveryKey);
+      const unsignedUser = await loginNewDevice(reader.user);
+      const unsigned = await openStorage(unsignedUser);
+      const tree = await core.createVault(sender, `Default policy ${entryPoint}`);
+      rooms.push({ storage: sender, id: tree.id });
+      await core.shareVault(sender, tree.id, reader.user.userId, "viewer");
+      await core.joinVault(reader.storage, tree.id);
+      const crypto = sender.getClient().getCrypto()!;
+      await waitFor(async () => {
+        const devices = await crypto.getUserDeviceInfo([reader.user.userId]);
+        return devices.get(reader.user.userId)?.has(unsignedUser.deviceId) ?? false;
+      }, { label: "sender discovers unsigned recipient", timeoutMs: 20000 });
+      expect((await crypto.getDeviceVerificationStatus(reader.user.userId, reader.user.deviceId))?.signedByOwner).toBe(true);
+      expect((await crypto.getDeviceVerificationStatus(reader.user.userId, unsignedUser.deviceId))?.signedByOwner).toBe(false);
+      const sent = await captureToDeviceRecipients(senderUser.accessToken, () =>
+        upload(sender, tree.id, "default-policy.txt", "signed devices only"));
+      const raw = await sender.getClient().fetchRoomEvent(tree.id, sent.result.id);
+      const recipients = recipientsFor(sent.requests.filter((request) => request.eventType === "m.room.encrypted"), reader.user.userId);
+      expect(recipients.has(reader.user.deviceId)).toBe(true);
+      expect(recipients.has(unsignedUser.deviceId)).toBe(false);
+      expect((await waitForDecryption(reader.storage, raw, true)).success).toBe(true);
+      await waitForDecryptionFailure(unsigned, raw, "MEGOLM_KEY_WITHHELD_FOR_UNVERIFIED_DEVICE");
+    }, 120000,
+  );
+
   it("rejects a substituted outer sender and preserves owner multi-device history", async () => {
     const tree = await vault("Authenticated metadata binding");
     // This behavioral check sends ordinary Matrix message events as a reader;

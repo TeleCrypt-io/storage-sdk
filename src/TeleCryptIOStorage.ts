@@ -760,11 +760,15 @@ export class TeleCryptIOStorage {
   private syncStarted = false;
   private syncInFlight: Promise<void> | undefined;
 
+  /** Wrap an initialized crypto client and restrict key sharing to owner-signed devices. */
   constructor(
     private client: MatrixClient,
     options: KeySafePersistenceOptions = {},
     private readonly syncOptions: Pick<CreateTeleCryptIOStorageOptions, "initialSyncLimit" | "syncTimeoutMs" | "onProgress"> = {},
   ) {
+    const crypto = client.getCrypto();
+    if (!crypto) throw new StorageError("encryption is not initialized");
+    crypto.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
     this.keySafe = new DecryptionKeySafe(
       client,
       (key, operation, signal) => this.withSecretStorageKey(key, operation, signal),
@@ -1528,7 +1532,9 @@ export class TeleCryptIOStorage {
    * client, waits for the first sync, and returns a ready TeleCryptIOStorage.
    *
    * The plain constructor remains available for advanced callers who need to
-   * build/configure the MatrixClient themselves; in that case `keySafe` only
+   * build/configure the MatrixClient themselves. Initialize its crypto before
+   * construction; the constructor enforces owner-signed-device isolation.
+   * In that case `keySafe` only
    * works if the caller wires equivalent cryptoCallbacks onto the client at
    * construction time (see `cryptoCallbacks` above for why: matrix-js-sdk
    * captures a single callbacks object at MatrixClient construction, so it
@@ -1617,9 +1623,6 @@ export class TeleCryptIOStorage {
         "crypto init",
         opts.signal,
       );
-      const crypto = client.getCrypto();
-      if (!crypto) throw new StorageError("encryption is not initialized");
-      crypto.setDeviceIsolationMode(new OnlySignedDevicesIsolationMode());
       progress("Encryption ready — opening secure store…");
 
       storage = new TeleCryptIOStorage(client, opts, opts);

@@ -195,6 +195,16 @@ controller wheel. MAS provisions its accounts with Synapse's native paid user ty
 Only Cashier's accounting acknowledgement is stubbed on the fixture container network;
 media upload, attachment redaction, physical deletion and journal cleanup are real.
 
+## Advanced Matrix clients
+
+`new TeleCryptIOStorage(client)` requires an initialized crypto client: call
+`await client.initRustCrypto(...)` first. Every SDK entry point applies Matrix's
+`OnlySignedDevicesIsolationMode`, so room keys are shared only with devices
+cross-signed by their owner. A recipient's owner-signed device does not require
+manual verification by the sender. Restoring the Decryption Key Safe signs a new
+device and restores its access. Prefer `create()` or `createFromOidc()` to manage
+crypto initialization and Safe callbacks automatically.
+
 ## Source repositories
 
 - Web application: [`TeleCrypt-io/storage`](https://github.com/TeleCrypt-io/storage)

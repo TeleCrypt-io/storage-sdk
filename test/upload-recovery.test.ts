@@ -30,6 +30,7 @@ function fixture() {
     id: treeId, getDirectories: () => [], listFiles: () => [], getFile: () => null,
   };
   const client = {
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
     makeTxnId: () => "txn",
     getUserId: () => owner,
     unstableGetFileTreeSpace: () => tree,

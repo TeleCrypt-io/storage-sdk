@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createClient } from "matrix-js-sdk";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { TeleCryptIOStorage } from "../src/TeleCryptIOStorage.js";
 
 it("cancels stalled Safe reads and queued work, then permits a retry", async () => {
@@ -20,6 +20,7 @@ it("cancels stalled Safe reads and queued work, then permits a retry", async () 
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("HTTP server did not start");
   const client = createClient({ baseUrl: `http://127.0.0.1:${address.port}`, userId: "@test:example.test", deviceId: "DEVICE", accessToken: "fixture-token" });
+  vi.spyOn(client, "getCrypto").mockReturnValue({ setDeviceIsolationMode: vi.fn() } as never);
   const storage = new TeleCryptIOStorage(client, { persistentCryptoStore: false });
   try {
     const first = new AbortController();

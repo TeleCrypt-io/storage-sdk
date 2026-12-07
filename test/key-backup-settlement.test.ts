@@ -23,6 +23,7 @@ function fixture() {
     isDecryptionFailure: () => false,
   };
   const crypto = {
+    setDeviceIsolationMode: vi.fn(),
     getActiveSessionBackupVersion: vi.fn().mockResolvedValue("7"),
     getEncryptionInfoForEvent: vi.fn().mockResolvedValue({ shieldColour: 0, shieldReason: null }),
   };

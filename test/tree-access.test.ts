@@ -29,6 +29,7 @@ function permissionFixture(userId = owner) {
   };
   const room = { roomId, currentState: { getStateEvents, setStateEvents: vi.fn() } };
   const client = {
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
     getUserId: () => userId,
     getRoom: () => room,
     http: { authedRequest: vi.fn(async () => structuredClone(state)) },
@@ -187,6 +188,7 @@ describe("encrypted Storage room discovery", () => {
       [unsupportedChildId, unsupportedChild],
     ]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: (id: string) => rooms.get(id) ?? null,
       getRooms: () => [...rooms.values()],
       getUserId: () => "@reader:example.test",

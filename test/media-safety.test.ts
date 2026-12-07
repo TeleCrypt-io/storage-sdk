@@ -52,7 +52,7 @@ function mediaClient(
   const ownerEvent = { getSender: () => "@owner:example.test" };
   return {
     getUserId: () => "@owner:example.test",
-    getCrypto: () => ({
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn(),
       getEncryptionInfoForEvent: vi.fn().mockResolvedValue({ shieldColour: 0, shieldReason: null }),
     }),
     getRoom: () => ({
@@ -119,7 +119,7 @@ describe("media safety bounds", () => {
   });
 
   it("rejects oversized plaintext before encryption", async () => {
-    const storage = new TeleCryptIOStorage({} as never);
+    const storage = new TeleCryptIOStorage({ getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }) } as never);
     await expect(
       storage.uploadFile({} as never, "large.bin", new ArrayBuffer(MAX_MEDIA_FILE_BYTES + 1), "application/octet-stream"),
     ).rejects.toBeInstanceOf(FileTooLargeError);
@@ -127,7 +127,7 @@ describe("media safety bounds", () => {
 
   it("accepts an upload at the media size boundary", async () => {
     const createFile = vi.fn().mockResolvedValue({ event_id: "$media-boundary" });
-    const storage = new TeleCryptIOStorage({} as never);
+    const storage = new TeleCryptIOStorage({ getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }) } as never);
     const tree = { createFile } as never;
 
     await expect(
@@ -151,7 +151,7 @@ describe("media safety bounds", () => {
 
   it("rejects unsafe file metadata before encryption or event creation", async () => {
     const createFile = vi.fn();
-    const storage = new TeleCryptIOStorage({} as never);
+    const storage = new TeleCryptIOStorage({ getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }) } as never);
     const tree = { createFile } as never;
 
     await expect(storage.uploadFile(tree, "bad\nname", new ArrayBuffer(1), "text/plain")).rejects.toThrow(
@@ -386,6 +386,7 @@ describe("media safety bounds", () => {
   it("does not fall back to the local roomState snapshot", async () => {
     const roomState = vi.fn();
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => ({ currentState: { setStateEvents: vi.fn() } }),
       roomState,
     };
@@ -398,6 +399,7 @@ describe("media safety bounds", () => {
 
   it("rejects malformed Matrix room-state event schemas", async () => {
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => ({ currentState: { setStateEvents: vi.fn() } }),
       http: { authedRequest: vi.fn().mockResolvedValue([null]) },
     };
@@ -424,6 +426,7 @@ describe("media safety bounds", () => {
       },
     };
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => room,
       http: {
         authedRequest: vi.fn().mockResolvedValue([

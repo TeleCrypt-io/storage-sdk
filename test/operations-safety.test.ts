@@ -159,7 +159,7 @@ function reviewedInviteRoom(
 
 function sharingCrypto() {
   return {
-    getCrypto: () => ({ getDeviceVerificationStatus: async () => ({ signedByOwner: true }) }),
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn(), getDeviceVerificationStatus: async () => ({ signedByOwner: true }) }),
     downloadKeysForUsers: async ([user]: string[]) => ({
       master_keys: { [user]: {} }, self_signing_keys: { [user]: {} },
       device_keys: { [user]: { DEVICE: {} } },
@@ -175,7 +175,7 @@ describe("history sharing readiness", () => {
     const client = {
       ...sharingCrypto(), getUserId: () => "@owner:example.test",
       getRoom: roomLookup(tree),
-      getCrypto: () => ({ getDeviceVerificationStatus: verify }),
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn(), getDeviceVerificationStatus: verify }),
     };
     const storage = {
       keySafe: { requireReady: async () => undefined }, getClient: () => client,
@@ -973,6 +973,7 @@ describe("operation safety", () => {
     const signal = new AbortController().signal;
     const authedRequest = vi.fn().mockResolvedValue([]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => room,
       http: { authedRequest },
     };
@@ -991,6 +992,7 @@ describe("operation safety", () => {
   it("fails closed when an advanced client has no authenticated transport", async () => {
     const tree = makeTree("!no-http:example.test", "No HTTP", true);
     const storage = new TeleCryptIOStorage({
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => ({ currentState: { setStateEvents: vi.fn() } }),
     } as never);
 
@@ -1002,6 +1004,7 @@ describe("operation safety", () => {
     const tree = makeTree("!timeout:example.test", "Timeout", true);
     const authedRequest = vi.fn().mockResolvedValue([]);
     const storage = new TeleCryptIOStorage({
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getRoom: () => ({ currentState: { setStateEvents: vi.fn() } }),
       http: { authedRequest },
     } as never);
@@ -1022,7 +1025,7 @@ describe("operation safety", () => {
       if (path.endsWith("/members")) return { chunk: [] };
       throw new Error("power unavailable");
     });
-    const storage = new TeleCryptIOStorage({ http: { authedRequest }, getRoom: () => null } as never);
+    const storage = new TeleCryptIOStorage({ getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }), http: { authedRequest }, getRoom: () => null } as never);
 
     await expect(storage.listMembers(tree)).rejects.toThrow("power unavailable");
     expect(authedRequest).toHaveBeenCalledTimes(2);
@@ -1361,6 +1364,7 @@ describe("operation safety", () => {
       [late.id, late],
     ]);
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: (roomId: string) => trees.has(roomId) ? room(roomId) : null,
       getRooms: () => [...trees.keys()].map((roomId) => ({ roomId, ...room(roomId) })),
@@ -1412,6 +1416,7 @@ describe("operation safety", () => {
     };
     const forget = vi.fn();
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: () => room,
       getRooms: () => [room],
@@ -1449,6 +1454,7 @@ describe("operation safety", () => {
     };
     const forget = vi.fn();
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: () => room,
       getRooms: () => [room],
@@ -1489,6 +1495,7 @@ describe("operation safety", () => {
     };
     const forget = vi.fn();
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: () => room,
       getRooms: () => [room],
@@ -1559,6 +1566,7 @@ describe("operation safety", () => {
       void roomId;
     });
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: (roomId: string) => rooms.get(roomId) ?? null,
       getRooms: () => [...rooms.values()],
@@ -1690,6 +1698,7 @@ describe("operation safety", () => {
       },
     };
     const client = {
+      getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
       getUserId: () => "@owner:example.test",
       getRoom: () => room,
       // An unrelated, incomplete local room is not part of this deletion and

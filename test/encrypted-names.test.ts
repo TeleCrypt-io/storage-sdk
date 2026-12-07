@@ -98,7 +98,7 @@ function fixture() {
   const client = {
     getUserId: () => OWNER,
     getDomain: () => "example.test",
-    getCrypto: () => ({
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn(),
       getEncryptionInfoForEvent: vi.fn().mockImplementation(async () => ({ shieldColour: shieldReason === null ? 0 : 2, shieldReason })),
     }),
     getRooms: () => [room],

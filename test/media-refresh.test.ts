@@ -32,6 +32,7 @@ async function fixture(mediaAfterRefresh?: () => Response) {
     accessToken: "expired-token", refreshToken: "usable-refresh", tokenRefreshFunction: refresh,
     fetchFn: transport,
   });
+  vi.spyOn(client, "getCrypto").mockReturnValue({ setDeviceIsolationMode: vi.fn() } as never);
   const storage = new TeleCryptIOStorage(client);
   vi.spyOn(storage, "getOriginalFileEvent").mockResolvedValue({
     getContent: () => ({
