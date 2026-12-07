@@ -100,10 +100,13 @@ describe("OIDC/MAS login", () => {
       const refresh = vi.fn(oidc.buildTokenRefreshFunction(authMetadata, clientId, persist, deviceId));
       mediaClient = createClient({
         baseUrl: HOMESERVER, userId: `@${user.localpart}:localhost:8008`, deviceId,
-        accessToken: "rejected-media-token", refreshToken: result.refresh_token,
+        accessToken: result.access_token, refreshToken: result.refresh_token,
         tokenRefreshFunction: refresh,
       });
+      await mediaClient.initRustCrypto({ useIndexedDB: false });
+      await mediaClient.getCrypto()!.checkKeyBackupAndEnable();
       const downloader = new TeleCryptIOStorage(mediaClient);
+      mediaClient.setAccessToken("rejected-media-token");
       // Metadata has already been decrypted while the session was valid. The
       // following real media request is the first use of the rejected token.
       vi.spyOn(downloader, "getOriginalFileEvent").mockResolvedValue(event);
