@@ -25,7 +25,7 @@ import {
   type MatrixEvent,
   UNSTABLE_MSC3089_BRANCH,
 } from "matrix-js-sdk";
-import { redactFile } from "../media.js";
+import { deleteOwnedMedia, redactFile } from "../media.js";
 import { validateMatrixEventId } from "./constants.js";
 import {
   FileTooLargeError,
@@ -1721,11 +1721,16 @@ export async function deleteFile(
     if (typeof mediaId !== "string" || mediaId.length === 0) {
       throw new StorageError("encrypted file has no media identifier");
     }
+    try {
+      await withRateLimitRetry(() => deleteOwnedMedia(storage.getClient(), mediaId, signal), signal);
+    } catch (error) {
+      throw new StorageError("physical media deletion failed; retry with the original file ID", { cause: error });
+    }
     const completedIds: string[] = [];
     try {
       await withRateLimitRetry(
         () => withMatrixMutationAbort(
-          () => redactFile(storage.getClient(), tree.id, fileId, mediaId, signal),
+          () => redactFile(storage.getClient(), tree.id, fileId, signal),
           signal,
           "delete original file message",
         ),

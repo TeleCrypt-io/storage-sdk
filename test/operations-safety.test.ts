@@ -288,8 +288,9 @@ describe("operation safety", () => {
     tree.getFile = vi.fn().mockReturnValue(branch);
     const client = {
       getUserId: () => userId,
+getDomain: () => "example.test",
       makeTxnId: () => "test-txn",
-      http: { authedRequest: vi.fn(async () => { originalRedacted = true; return { event_id: "$redaction" }; }) },
+      http: { authedRequest: vi.fn(async (method: string) => { if (method === "PUT") originalRedacted = true; return { event_id: "$redaction" }; }) },
       sendStateEvent: vi.fn().mockResolvedValue({}),
       redactEvent: vi.fn(async (_roomId: string, eventId: string) => {
         if (eventId === id) originalRedacted = true;
@@ -421,14 +422,17 @@ describe("operation safety", () => {
     return { root, externalId, links, events, client, storage };
   }
 
-  it("redacts the attachment with its exact opaque local media ID", async () => {
+  it("deletes physical media before redacting its attachment", async () => {
     const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/Opaque_%2F-AbC" });
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
-    expect(fixture.client.http.authedRequest).toHaveBeenCalledExactlyOnceWith(
+    expect(fixture.client.http.authedRequest).toHaveBeenNthCalledWith(2,
       "PUT", `/rooms/${encodeURIComponent(fixture.tree.id)}/redact/%24v1/test-txn`, undefined,
-      { "io.telecrypt.media_id": "Opaque_%2F-AbC" },
+      {},
       { prefix: "/_matrix/client/v3", abortSignal: expect.any(AbortSignal) },
     );
+    expect(fixture.client.http.authedRequest).toHaveBeenNthCalledWith(1,
+      "DELETE", "/media/Opaque_%252F-AbC", undefined, undefined,
+      { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: expect.any(AbortSignal) });
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
     expect(fixture.listing.isRedacted()).toBe(false);
   });
@@ -447,15 +451,15 @@ describe("operation safety", () => {
     vi.mocked(fixture.tree.getFile).mockReturnValue(null);
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
-    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(1);
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
-    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(1);
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
   });
 
   it("serializes the standard redaction content on the wire", async () => {
     const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/Opaque_%2F-AbC" });
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
-      fixture.markRedacted();
+      if (_init?.method === "PUT") fixture.markRedacted();
       return Response.json({ event_id: "$redaction" });
     });
     const http = new FetchHttpApi({ emit: vi.fn() } as never, {
@@ -464,12 +468,12 @@ describe("operation safety", () => {
     });
     (fixture.client as unknown as { http: typeof http }).http = http;
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toMatchObject({ deleted: true });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [url, request] = fetchMock.mock.calls[0]!;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, request] = fetchMock.mock.calls[1]!;
     expect(String(url)).toBe("https://matrix.example.test/_matrix/client/v3/rooms/!delete-file%3Aexample.test/redact/%24v1/test-txn");
     expect(request?.method).toBe("PUT");
     expect(new Headers(request?.headers).get("content-type")).toBe("application/json");
-    expect(JSON.parse(request?.body as string)).toEqual({ "io.telecrypt.media_id": "Opaque_%2F-AbC" });
+    expect(JSON.parse(request?.body as string)).toEqual({});
   });
 
   it("reconciles the removed file state before reporting deletion success", async () => {
@@ -504,18 +508,28 @@ describe("operation safety", () => {
 
   it("reports a failed redaction and retries with the original file ID", async () => {
     const fixture = deletionFixture();
-    fixture.client.http.authedRequest.mockRejectedValueOnce(new Error("redaction failed"));
+    fixture.client.http.authedRequest.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("redaction failed"));
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toThrow("file redaction failed");
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toMatchObject({ deleted: true });
-    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(4);
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
+  });
+
+  it("leaves the attachment retryable when physical deletion fails", async () => {
+    const fixture = deletionFixture();
+    fixture.client.http.authedRequest.mockRejectedValueOnce(new Error("disk unavailable"));
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toThrow("physical media deletion failed");
+    expect(fixture.originalEvent.isRedacted()).toBe(false);
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(1);
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toMatchObject({ deleted: true });
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(3);
   });
 
   it("preserves both failures when a failed redaction cannot be reconciled", async () => {
     const fixture = deletionFixture();
     const redactionError = new Error("redaction unavailable");
     const readbackError = new Error("readback unavailable");
-    fixture.client.http.authedRequest.mockRejectedValueOnce(redactionError);
+    fixture.client.http.authedRequest.mockResolvedValueOnce({}).mockRejectedValueOnce(redactionError);
     const readback = vi.spyOn(fixture.storage, "getOriginalFileEventState");
     readback.mockResolvedValueOnce(await readback(fixture.tree.id, "$v1"));
     readback.mockRejectedValueOnce(readbackError);

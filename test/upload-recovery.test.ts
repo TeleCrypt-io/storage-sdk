@@ -58,7 +58,7 @@ function fixture() {
       if (id === "$listing") listingRedacted = true;
       return { event_id: "$redaction" };
     }),
-    http: { authedRequest: vi.fn(async () => { mediaExists = false; attachmentRedacted = true; return { event_id: "$redaction" }; }) },
+    http: { authedRequest: vi.fn(async (method: string) => { if (method === "DELETE") mediaExists = false; if (method === "PUT") attachmentRedacted = true; return { event_id: "$redaction" }; }) },
   };
   const storage = new TeleCryptIOStorage(client as never);
   vi.spyOn(storage, "refreshRoomState").mockResolvedValue(undefined);
@@ -140,8 +140,8 @@ describe("partial upload recovery", () => {
     f.client.sendStateEvent.mockRejectedValue(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
     await expect(f.upload()).rejects.toThrow("file upload was rejected; uploaded media and attachment were removed");
     expect(f.state()).toMatchObject({ mediaExists: false, attachmentRedacted: true, listed: false });
-    expect(f.client.http.authedRequest).toHaveBeenCalledExactlyOnceWith(
-      "PUT", `/rooms/${encodeURIComponent(treeId)}/redact/${encodeURIComponent(fileId)}/txn`, undefined, { "io.telecrypt.media_id": "media" },
+    expect(f.client.http.authedRequest).toHaveBeenNthCalledWith(2,
+      "PUT", `/rooms/${encodeURIComponent(treeId)}/redact/${encodeURIComponent(fileId)}/txn`, undefined, {},
       expect.objectContaining({ prefix: "/_matrix/client/v3" }),
     );
   });
@@ -168,7 +168,7 @@ describe("partial upload recovery", () => {
     expect(f.state()).toMatchObject({ mediaExists: false, attachmentRedacted: true });
     expect(f.client.uploadContent).toHaveBeenCalledTimes(1);
     expect(f.client.sendMessage).toHaveBeenCalledTimes(1);
-    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(2);
+    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(4);
   });
 
   it("never compensates an ambiguous accepted listing until explicitly requested", async () => {
@@ -192,7 +192,7 @@ describe("partial upload recovery", () => {
     expect(f.state()).toMatchObject({ attachmentRedacted: true, mediaExists: false, listingRedacted: false });
     await f.storage.cleanupFileUpload(treeId, mediaId, fileId);
     expect(f.state().listingRedacted).toBe(true);
-    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(1);
+    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(3);
   });
 
   it("retains the known media ID when the attachment outcome is unknown", async () => {

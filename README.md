@@ -179,20 +179,20 @@ renamed it. Completing deletion also requires native Matrix permission to redact
 message. Upstream defaults do not give Viewers that permission; a preserved custom power-level
 configuration may. Storage uses the current Matrix capability to show the action, while Matrix
 remains authoritative when it is attempted. Confirmed redaction of the original file message
-removes it from Storage views and backup settlement. Deletion removes the encrypted media object
-through standard Matrix redactions and requires TeleCrypt's controller for media deletion; stock Synapse
-cannot provide that deletion contract. Delete files before their folders or vaults because folders
-and vaults must be empty.
+removes it from Storage views and backup settlement. Physical encrypted media and thumbnails
+are deleted first through the authenticated synchronous owner-only endpoint. Only after that
+succeeds is the attachment redacted. A physical deletion failure preserves the attachment and
+reports a retryable error with the original file ID. If redaction fails after media deletion,
+retrying treats the missing media as already deleted and retries redaction.
 
-Attachment redactions carry `io.telecrypt.media_id` with the opaque local media ID
-from the MXC URI. Partial uploads with an acknowledged attachment use the same path.
-If no attachment event was acknowledged, keep the media receipt and call
-`cleanupFileUpload(treeId, mediaId)` to delete it with the uploader's normal Matrix
-access token. Already-deleted media is treated as successfully cleaned up.
+Normal deletion and `cleanupFileUpload(treeId, mediaId, fileId?)` share the same owner-only media
+helper and ordinary Matrix user credential. No controller credential is sent by clients.
+TeleCrypt's policy module supplies this deletion contract; stock Synapse alone does not.
+Delete files before folders or vaults, which must be empty.
 
-The disposable functional fixture uses pinned stock Synapse and the published
-controller wheel. MAS provisions its accounts with Synapse's native paid user type.
-Media upload, attachment redaction, owner-only deletion and redaction recovery are real.
+The disposable functional fixture uses pinned stock Synapse and the published policy wheel.
+MAS provisions accounts with Synapse's native paid user type. Media upload, synchronous physical
+deletion, attachment redaction and cancelled-upload recovery run against those real services.
 
 ## Advanced Matrix clients
 

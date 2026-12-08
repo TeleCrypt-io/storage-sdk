@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { expect, it } from "vitest";
 import { encodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key.js";
 import { TeleCryptIOStorage, createVault, uploadFile, listVaults, listFiles, downloadFile, deleteFile, deleteVault } from "../../src/index.js";
+import { deleteOwnedMedia } from "../../src/media.js";
 import { registerTestUser, loginNewDevice } from "../harness/users.js";
 
 it("uses the public Safe API for confirmation, existing-key recovery and ordinary storage", async () => {
@@ -62,7 +63,8 @@ it("uses the public Safe API for confirmation, existing-key recovery and ordinar
       if (!response.ok) throw new Error(`cleanup failed: ${response.status} ${await response.text()}`);
     };
     try {
-      if (mediaId && vaultId && attachmentId) await request(`/_matrix/client/v3/rooms/${encodeURIComponent(vaultId)}/redact/${encodeURIComponent(attachmentId)}/cleanup`, { "io.telecrypt.media_id": mediaId.split("/").at(-1) }, "PUT");
+      if (mediaId) await deleteOwnedMedia(original.getClient(), mediaId);
+      if (mediaId && vaultId && attachmentId) await request(`/_matrix/client/v3/rooms/${encodeURIComponent(vaultId)}/redact/${encodeURIComponent(attachmentId)}/cleanup`, {}, "PUT");
       if (vaultId) for (const action of ["leave", "forget"]) await request(`/_matrix/client/v3/rooms/${encodeURIComponent(vaultId)}/${action}`, {});
     } finally {
       fresh?.getClient().stopClient();

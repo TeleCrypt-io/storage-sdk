@@ -60,7 +60,7 @@ import { ConditionTimeoutError, waitForCondition } from "./core/poll.js";
 import { isTreeDeleted } from "./deletion-markers.js";
 import { DecryptionKeySafe, type KeySafePersistenceOptions } from "./key-safe.js";
 import { prepareReaderHistorySharing } from "./sharing.js";
-import { redactFile } from "./media.js";
+import { deleteOwnedMedia, redactFile } from "./media.js";
 
 export interface TreeSpace {
   readonly id: string;
@@ -1434,17 +1434,7 @@ export class TeleCryptIOStorage {
       await raceWithAbort((async () => {
         if (controller.signal.aborted) throw new StorageError("operation cancelled");
         if (fileId === undefined) {
-          const parsed = new URL(mediaId);
-          if (parsed.host !== this.client.getDomain()) throw new StorageError("cannot clean up remote media");
-          try {
-            await requireMatrixHttpTransport(this.client).authedRequest(
-              Method.Delete, `/media/${encodeURIComponent(parsed.pathname.slice(1))}`,
-              undefined, undefined,
-              { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: controller.signal },
-            );
-          } catch (error) {
-            if (!(error instanceof MatrixError && error.httpStatus === 404 && error.errcode === "M_NOT_FOUND")) throw error;
-          }
+          await deleteOwnedMedia(this.client, mediaId, controller.signal);
           return;
         }
         let attachment: MatrixEvent | undefined;
@@ -1469,8 +1459,9 @@ export class TeleCryptIOStorage {
           }
         }
         if (controller.signal.aborted) throw new StorageError("operation cancelled");
+        await deleteOwnedMedia(this.client, mediaId, controller.signal);
         if (attachment && !attachment.isRedacted()) {
-          await withMatrixMutationAbort(() => redactFile(this.client, treeId, fileId, mediaId, controller.signal), controller.signal);
+          await withMatrixMutationAbort(() => redactFile(this.client, treeId, fileId, controller.signal), controller.signal);
         }
         if (listing && !listing.isRedacted()) {
           await withMatrixMutationAbort(() => this.client.redactEvent(treeId, listing!.getId()!), controller.signal);

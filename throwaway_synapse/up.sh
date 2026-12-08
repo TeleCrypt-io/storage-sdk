@@ -22,8 +22,8 @@ cd "$(dirname "$0")"
 source ./fixture-common.sh
 
 SYN_IMG="ghcr.io/element-hq/synapse:v1.166.0@sha256:a307142714681c1e136c100273019f7e9cbf51068e243674b955f2718b3e1b26"
-POLICY_VERSION="0.6.4"
-POLICY_SHA256="5efe1f468b747e11840457a05ee4393ad61137f582c08e8469940985661a0e81"
+POLICY_VERSION="0.6.6"
+POLICY_SHA256="28989de62c367459e2bd77211ee2563f7fb25c0cc5d66f60758c49d19864298b"
 MAS_IMG="ghcr.io/element-hq/matrix-authentication-service:1.23.0"
 PROXY_IMG="docker.io/library/caddy:2.11.4-alpine"
 PG_IMG="docker.io/library/postgres:17.11-bookworm"
@@ -73,10 +73,6 @@ if [[ ! -f "$POLICY_WHEEL" ]]; then
     --output "$POLICY_WHEEL"
 fi
 printf '%s  %s\n' "$POLICY_SHA256" "$POLICY_WHEEL" | sha256sum --check
-if [[ ! -f "$DATA/controller.env" ]]; then
-  printf 'CASHIER_SYNAPSE_TOKEN=%s\n' "$(openssl rand -hex 32)" > "$DATA/controller.env"
-fi
-chmod 600 "$DATA/controller.env"
 if podman_network_exists "$NET"; then
   :
 else
@@ -194,7 +190,6 @@ podman run -d --name "$SYN" --network "$NET" \
   --no-healthcheck \
   -v "$DATA/synapse:/data:Z" \
   -v "$POLICY_WHEEL:/tc-controller.whl:ro,Z" \
-  --env-file "$DATA/controller.env" \
   -e PYTHONPATH=/tc-controller.whl \
   --entrypoint python3 \
   "$SYN_IMG" -m synapse.app.homeserver -c /data/homeserver.yaml
