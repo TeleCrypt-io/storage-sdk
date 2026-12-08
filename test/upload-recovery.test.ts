@@ -215,6 +215,12 @@ describe("partial upload recovery", () => {
     expect(f.client.redactEvent).not.toHaveBeenCalled();
   });
 
+  it("does not mistake an unsupported owner-delete route for already-deleted media", async () => {
+    const f = fixture();
+    f.client.http.authedRequest.mockRejectedValue(new MatrixError({ errcode: "M_UNRECOGNIZED" }, 404));
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).rejects.toMatchObject({ errcode: "M_UNRECOGNIZED" });
+  });
+
   it("retains failed owner cleanup for retry and never substitutes an admin credential", async () => {
     const f = fixture();
     f.client.http.authedRequest.mockRejectedValueOnce(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));

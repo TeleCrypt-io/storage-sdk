@@ -1443,7 +1443,7 @@ export class TeleCryptIOStorage {
               { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: controller.signal },
             );
           } catch (error) {
-            if (!(error instanceof MatrixError && error.httpStatus === 404)) throw error;
+            if (!(error instanceof MatrixError && error.httpStatus === 404 && error.errcode === "M_NOT_FOUND")) throw error;
           }
           return;
         }
