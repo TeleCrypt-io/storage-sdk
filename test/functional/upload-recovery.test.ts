@@ -8,7 +8,7 @@ import { registerTestUser } from "../harness/users.js";
 import { createTestClient, stopTestClient } from "../harness/clients.js";
 
 describe("partial upload cleanup against Synapse", () => {
-  it("retains an accepted media receipt after cancellation and reports deferred orphan cleanup", async () => {
+  it("deletes an accepted media receipt after cancellation before the attachment event", async () => {
     const user = await registerTestUser("upload_cancel");
     const storage = await TeleCryptIOStorage.create({
       baseUrl: "http://localhost:8008", serverName: "localhost:8008",
@@ -36,10 +36,11 @@ describe("partial upload cleanup against Synapse", () => {
       expect(partial.completedIds).toHaveLength(1);
       expect(message).not.toHaveBeenCalled();
       const mediaId = partial.completedIds[0]!;
-      await expect(storage.cleanupFileUpload(tree.id, mediaId)).rejects.toThrow("orphan cleanup is deferred");
+      await storage.cleanupFileUpload(tree.id, mediaId);
+      await storage.cleanupFileUpload(tree.id, mediaId);
       const url = client.mxcUrlToHttp(mediaId, undefined, undefined, undefined, false, true, true)!;
       const response = await fetch(url, { headers: { Authorization: `Bearer ${client.getAccessToken()}` } });
-      expect(response.status).toBe(200);
+      expect(response.status).toBe(404);
       await response.text();
     } finally {
       vi.restoreAllMocks();

@@ -1400,7 +1400,7 @@ export class TeleCryptIOStorage {
         fileId ? [mediaId, fileId] : [mediaId],
         fileId
           ? `upload outcome needs reconciliation in ${treeId}; keep these media and attachment IDs and use cleanupFileUpload before uploading again`
-          : "upload has no acknowledged attachment event; retain the media receipt; orphan cleanup is deferred until after launch",
+          : "upload has no acknowledged attachment event; retain the media receipt and use cleanupFileUpload before uploading again",
         {
           cause,
           treeId,
@@ -1414,7 +1414,7 @@ export class TeleCryptIOStorage {
    * Discards a partial upload using its MutationPartialError.completedIds:
    * [mediaId, fileId?]. Explicit cleanup also covers an unacknowledged listing.
    * Keep the same IDs after failure and retry this operation, not the upload.
-   * Without an acknowledged attachment event, orphan cleanup is deferred.
+   * Without an acknowledged attachment event, deletes the media through the owner-only endpoint.
    */
   async cleanupFileUpload(
     treeId: string,
@@ -1424,8 +1424,7 @@ export class TeleCryptIOStorage {
   ): Promise<void> {
     validateMatrixRoomId(treeId);
     if (!/^mxc:\/\/[^/]+\/[^/?#]+$/u.test(mediaId)) throw new StorageError("invalid media identifier");
-    if (fileId === undefined) throw new StorageError("upload has no acknowledged attachment event; orphan cleanup is deferred until after launch");
-    validateMatrixEventId(fileId, "file upload event ID");
+    if (fileId !== undefined) validateMatrixEventId(fileId, "file upload event ID");
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), matrixRequestTimeout(options) ?? MATRIX_HTTP_TIMEOUT_MS);
     const abort = (): void => controller.abort(options?.signal?.reason);
@@ -1434,6 +1433,20 @@ export class TeleCryptIOStorage {
     try {
       await raceWithAbort((async () => {
         if (controller.signal.aborted) throw new StorageError("operation cancelled");
+        if (fileId === undefined) {
+          const parsed = new URL(mediaId);
+          if (parsed.host !== this.client.getDomain()) throw new StorageError("cannot clean up remote media");
+          try {
+            await requireMatrixHttpTransport(this.client).authedRequest(
+              Method.Delete, `/media/${encodeURIComponent(parsed.pathname.slice(1))}`,
+              undefined, undefined,
+              { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: controller.signal },
+            );
+          } catch (error) {
+            if (!(error instanceof MatrixError && error.httpStatus === 404)) throw error;
+          }
+          return;
+        }
         let attachment: MatrixEvent | undefined;
         let listing: MatrixEvent | null = null;
         if (fileId) {

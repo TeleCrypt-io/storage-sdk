@@ -186,14 +186,13 @@ and vaults must be empty.
 
 Attachment redactions carry `io.telecrypt.media_id` with the opaque local media ID
 from the MXC URI. Partial uploads with an acknowledged attachment use the same path.
-If no attachment event was acknowledged, keep the partial upload receipt: orphan
-media cleanup is deferred until after launch, and `cleanupFileUpload` reports that
-limitation without sending a deletion request.
+If no attachment event was acknowledged, keep the media receipt and call
+`cleanupFileUpload(treeId, mediaId)` to delete it with the uploader's normal Matrix
+access token. Already-deleted media is treated as successfully cleaned up.
 
 The disposable functional fixture uses pinned stock Synapse and the published
 controller wheel. MAS provisions its accounts with Synapse's native paid user type.
-Only Cashier's accounting acknowledgement is stubbed on the fixture container network;
-media upload, attachment redaction, physical deletion and journal cleanup are real.
+Media upload, attachment redaction, owner-only deletion and redaction recovery are real.
 
 ## Advanced Matrix clients
 

@@ -31,8 +31,7 @@ user_types:
 modules:
   - module: tc_controller.TcController
     config:
-      cashier_internal_url: http://throwaway-proxy:8090
-      pending_deletion_journal_path: /data/pending-deletions.jsonl
+      {}
 
 # Keep the fixture aligned with the SDK/CLI/Web single product limit.
 max_upload_size: 128M

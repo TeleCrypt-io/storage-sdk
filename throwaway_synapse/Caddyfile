@@ -18,6 +18,12 @@
 		reverse_proxy throwaway-mas:8080
 	}
 
+	@owner_media path /_matrix/client/unstable/io.telecrypt/media/*
+	handle @owner_media {
+		uri replace /_matrix/client/unstable/io.telecrypt/media/ /_telecrypt/media/
+		reverse_proxy throwaway-synapse:7608
+	}
+
 	@matrix path /_matrix/*
 	handle @matrix {
 		reverse_proxy throwaway-synapse:7608

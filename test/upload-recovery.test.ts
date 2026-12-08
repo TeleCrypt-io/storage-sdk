@@ -33,6 +33,7 @@ function fixture() {
     getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
     makeTxnId: () => "txn",
     getUserId: () => owner,
+    getDomain: () => "example.test",
     unstableGetFileTreeSpace: () => tree,
     getRoom: () => ({ currentState: { getStateEvents: (type: string, stateKey = "") => {
       if (type === EventType.RoomCreate && stateKey === "") {
@@ -90,6 +91,12 @@ describe("partial upload recovery", () => {
     await assertion;
     expect(f.client.sendMessage).not.toHaveBeenCalled();
     expect(f.client.sendStateEvent).not.toHaveBeenCalled();
+    await f.storage.cleanupFileUpload(treeId, mediaId);
+    expect(f.client.http.authedRequest).toHaveBeenCalledExactlyOnceWith(
+      "DELETE", "/media/media", undefined, undefined,
+      expect.objectContaining({ prefix: "/_matrix/client/unstable/io.telecrypt" }),
+    );
+    expect(f.state().mediaExists).toBe(false);
   });
 
   it.each(["accepted", "response lost"])("preserves both IDs when an in-flight listing settles after cancellation: %s", async (outcome) => {
@@ -195,9 +202,26 @@ describe("partial upload recovery", () => {
       name: "MutationPartialError", completedIds: [mediaId], treeId,
     });
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
-    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).rejects.toThrow("orphan cleanup is deferred");
-    expect(f.state().mediaExists).toBe(true);
-    expect(f.client.http.authedRequest).not.toHaveBeenCalled();
+    await f.storage.cleanupFileUpload(treeId, mediaId);
+    expect(f.state().mediaExists).toBe(false);
+    expect(f.client.redactEvent).not.toHaveBeenCalled();
+  });
+
+  it("treats already-deleted orphan media as successful cleanup", async () => {
+    const f = fixture();
+    f.client.http.authedRequest.mockRejectedValue(new MatrixError({ errcode: "M_NOT_FOUND" }, 404));
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).resolves.toBeUndefined();
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).resolves.toBeUndefined();
+    expect(f.client.redactEvent).not.toHaveBeenCalled();
+  });
+
+  it("retains failed owner cleanup for retry and never substitutes an admin credential", async () => {
+    const f = fixture();
+    f.client.http.authedRequest.mockRejectedValueOnce(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
+    await expect(f.storage.cleanupFileUpload(treeId, mediaId)).rejects.toMatchObject({ httpStatus: 403 });
+    await expect(f.storage.cleanupFileUpload(treeId, "mxc://other.test/media")).rejects.toThrow("remote media");
+    await f.storage.cleanupFileUpload(treeId, mediaId);
+    expect(f.client.http.authedRequest).toHaveBeenCalledTimes(2);
   });
 
   it("retains IDs after a server-side timeout instead of deleting uncertain accepted work", async () => {
