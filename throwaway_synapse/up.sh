@@ -22,8 +22,8 @@ cd "$(dirname "$0")"
 source ./fixture-common.sh
 
 SYN_IMG="ghcr.io/element-hq/synapse:v1.166.0@sha256:a307142714681c1e136c100273019f7e9cbf51068e243674b955f2718b3e1b26"
-POLICY_VERSION="0.6.6"
-POLICY_SHA256="28989de62c367459e2bd77211ee2563f7fb25c0cc5d66f60758c49d19864298b"
+POLICY_VERSION="0.6.7"
+POLICY_SHA256="2d56050454dc84ac45ebfe4b8ba75b82c7885578559e2c423797a97b974aef32"
 MAS_IMG="ghcr.io/element-hq/matrix-authentication-service:1.23.0"
 PROXY_IMG="docker.io/library/caddy:2.11.4-alpine"
 PG_IMG="docker.io/library/postgres:17.11-bookworm"
