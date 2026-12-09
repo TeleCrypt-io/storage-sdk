@@ -184,6 +184,10 @@ are deleted first through the authenticated synchronous owner-only endpoint. Onl
 succeeds is the attachment redacted. A physical deletion failure preserves the attachment and
 reports a retryable error with the original file ID. If redaction fails after media deletion,
 retrying treats the missing media as already deleted and retries redaction.
+An attachment redacted outside this flow does not establish physical deletion.
+Without its media URI, `deleteFile` reports unverified physical cleanup. The owner
+can retain the URI before redaction and supply it as `DeleteFileOptions.mediaUri`
+to retry physical cleanup; the authenticated endpoint still enforces ownership.
 
 Normal deletion and `cleanupFileUpload(treeId, mediaId, fileId?)` share the same owner-only media
 helper and ordinary Matrix user credential. No controller credential is sent by clients.

@@ -100,6 +100,7 @@ it.each([false, true])("reconciles rename after another device deletes the file 
   const storage = owner.storage;
   const vault = await core.createVault(storage, "Concurrent deletion");
   const file = await core.uploadFile(storage, vault.id, "before.txt", new TextEncoder().encode("race"), "text/plain");
+  const mediaUri = (await storage.getOriginalFileEvent(vault.id, file.id, true)).getContent().file.url as string;
   await storage.waitForKeyBackup(vault.id, file.id);
   await waitFor(() => ownerB.getTree(vault.id), { label: "second device sees vault", timeoutMs: 15000 });
   const client = storage.getClient();
@@ -127,9 +128,8 @@ it.each([false, true])("reconciles rename after another device deletes the file 
     expect(await renamed).toBeInstanceOf(Error);
     sendSpy.mockRestore();
     redactSpy.mockRestore();
-    // Retry from the device that already completed deletion: its local marker
-    // must not hide a late owner-authored listing from reconciliation.
-    await core.deleteFile(ownerB, vault.id, file.id);
+    // The owner retained the URI before deletion, so the retry can verify physical cleanup.
+    await core.deleteFile(ownerB, vault.id, file.id, { mediaUri });
     await storage.refreshRoomState(vault.id);
     expect(await core.listFiles(storage, vault.id)).toEqual([]);
     const listing = client.getRoom(vault.id)?.currentState.getStateEvents(UNSTABLE_MSC3089_BRANCH.name, file.id);
@@ -147,7 +147,7 @@ it.each([false, true])("reconciles rename after another device deletes the file 
     await renamed;
     sendSpy.mockRestore();
     redactSpy.mockRestore();
-    await core.deleteFile(ownerB, vault.id, file.id);
+    await core.deleteFile(ownerB, vault.id, file.id, { mediaUri });
     await core.deleteVault(ownerB, vault.id);
   }
 }, 120000);
@@ -266,13 +266,15 @@ it("rejects rename through retained handles after listing or original attachment
     new TextEncoder().encode("deleted from another device"),
     "text/plain",
   );
-  files.push({ storage: ownerB, room: vault.id, id: deleted.id });
+  const deletedRef = { storage: ownerB, room: vault.id, id: deleted.id };
+  files.push(deletedRef);
   await waitFor(() => owner.storage.getTree(vault.id)?.getFile(deleted.id), {
     label: "first owner sees file before remote deletion",
     timeoutMs: 15000,
   });
   const deletedHandle = owner.storage.getTree(vault.id)!.getFile(deleted.id)!;
   await core.deleteFile(ownerB, vault.id, deleted.id);
+  files.splice(files.indexOf(deletedRef), 1);
   await owner.storage.refreshRoomState(vault.id);
   const deletedBranch = owner.storage.getTree(vault.id)?.getFile(deleted.id);
   const deletedAttachment = await owner.storage.getOriginalFileEvent(vault.id, deleted.id, true);

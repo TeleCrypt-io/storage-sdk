@@ -70,6 +70,11 @@ export interface OperationOptions {
   timeoutMs?: number;
 }
 
+export interface DeleteFileOptions extends OperationOptions {
+  /** Owner-retained media URI for physical cleanup after external redaction. */
+  mediaUri?: string;
+}
+
 /**
  * Production Synapse enforces the built-in rc_messages budget (per-account
  * burst 10, refill 1/5s) on every room/state mutation the tree operations
@@ -1690,23 +1695,25 @@ export async function deleteFile(
   storage: TeleCryptIOStorage,
   treeId: string,
   fileId: string,
-  options?: OperationOptions,
+  options?: DeleteFileOptions,
 ): Promise<DeleteResult> {
   return withOperationDeadline(options, async (signal) => {
     await storage.keySafe.requireReady({ signal });
     const tree = await resolveTree(storage, treeId, signal);
     await storage.refreshRoomState(treeId, { signal });
     const state = await storage.getOriginalFileEventState(tree.id, fileId);
-    if (state.redacted) return { id: fileId, deleted: true };
     if (state.ownerUserId !== storage.getClient().getUserId()) {
       throw new StorageError("only the file uploader may delete this file");
     }
-    if (!state.canRedact) {
+    if (!state.redacted && !state.canRedact) {
       throw new StorageError("Matrix does not permit redacting the original file message");
     }
-    const originalEvent = await storage.getOriginalFileEvent(tree.id, fileId, true);
-    if (originalEvent.isRedacted()) return { id: fileId, deleted: true };
-    const originalContent = originalEvent.getContent();
+    const originalEvent = state.redacted ? undefined : await storage.getOriginalFileEvent(tree.id, fileId, true);
+    const redacted = state.redacted || originalEvent?.isRedacted();
+    if (redacted && !options?.mediaUri) {
+      throw new StorageError("attachment already redacted; physical cleanup is unverified without the owner-retained media URI");
+    }
+    const originalContent = originalEvent?.getContent();
     const fileDescriptor =
       typeof originalContent === "object" &&
       originalContent !== null &&
@@ -1717,7 +1724,7 @@ export async function deleteFile(
       !Array.isArray(originalContent.file)
         ? originalContent.file as Record<string, unknown>
         : undefined;
-    const mediaId = fileDescriptor?.url;
+    const mediaId = redacted ? options?.mediaUri : fileDescriptor?.url;
     if (typeof mediaId !== "string" || mediaId.length === 0) {
       throw new StorageError("encrypted file has no media identifier");
     }
@@ -1726,6 +1733,7 @@ export async function deleteFile(
     } catch (error) {
       throw new StorageError("physical media deletion failed; retry with the original file ID", { cause: error });
     }
+    if (redacted) return { id: fileId, deleted: true };
     const completedIds: string[] = [];
     try {
       await withRateLimitRetry(

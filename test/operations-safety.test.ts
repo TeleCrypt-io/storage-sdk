@@ -452,7 +452,7 @@ getDomain: () => "example.test",
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
     expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
-    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toThrow("physical cleanup is unverified");
     expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
   });
 
@@ -493,16 +493,29 @@ getDomain: () => "example.test",
     );
   });
 
-  it("accepts a redacted original message as deletion while its listing survives", async () => {
-    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/v1" });
+  it("reports unverified physical cleanup for an externally redacted attachment", async () => {
+    const fixture = deletionFixture();
     fixture.markRedacted();
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toThrow("physical cleanup is unverified");
+    expect(fixture.client.http.authedRequest).not.toHaveBeenCalled();
+  });
 
-    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({
-      id: "$v1",
-      deleted: true,
-    });
-    expect(fixture.branch.isActive).toBe(true);
-    expect(fixture.listing.isRedacted()).toBe(false);
+  it("retries physical cleanup of a redacted attachment using its owner-retained media URI", async () => {
+    const fixture = deletionFixture();
+    fixture.markRedacted();
+    fixture.client.http.authedRequest.mockRejectedValueOnce(new Error("disk unavailable"));
+    const options = { mediaUri: "mxc://example.test/v1" };
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", options)).rejects.toThrow("physical media deletion failed");
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", options)).resolves.toEqual({ id: "$v1", deleted: true });
+    expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
+    expect(fixture.client.http.authedRequest).toHaveBeenLastCalledWith("DELETE", "/media/v1", undefined, undefined,
+      { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: expect.any(AbortSignal) });
+  });
+
+  it("keeps uploader authorization for redacted-attachment cleanup", async () => {
+    const fixture = deletionFixture({ userId: "@bob:example.test" });
+    fixture.markRedacted();
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", { mediaUri: "mxc://example.test/v1" })).rejects.toThrow("only the file uploader");
     expect(fixture.client.http.authedRequest).not.toHaveBeenCalled();
   });
 
