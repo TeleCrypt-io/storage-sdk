@@ -35,19 +35,44 @@ afterEach(() => {
 });
 
 describe("OIDC token refresh response validation", () => {
-  it("propagates caller cancellation to the refresh request", async () => {
+  it.each(["headers", "body"])("settles a cancelled grant at the %s boundary before revoking its credentials", async (boundary) => {
     const controller = new AbortController();
-    const fetchMock = vi.fn((_url: string, options: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        options.signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-      }),
-    );
+    let deliver!: () => void;
+    const issued = {
+      access_token: "next-access", refresh_token: "next-refresh", token_type: "Bearer",
+      scope: "urn:matrix:client:api:* urn:matrix:client:device:DEVICE123",
+    };
+    const lateResponse = boundary === "headers"
+      ? new Promise<Response>((resolve) => { deliver = () => resolve(response(issued)); })
+      : Promise.resolve(new Response(new ReadableStream({ start(stream) {
+        deliver = () => { stream.enqueue(new TextEncoder().encode(JSON.stringify(issued))); stream.close(); };
+      } }), { headers: { "Content-Type": "application/json" } }));
+    const fetchMock = vi.fn().mockReturnValueOnce(lateResponse).mockImplementation(() => Promise.resolve(new Response(null, { status: 200 })));
     vi.stubGlobal("fetch", fetchMock);
-    const pending = refreshWithNoopPersistence()("refresh", controller.signal);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    const persist = vi.fn();
+    const refresh = buildTokenRefreshFunction(REFRESH_METADATA, "client", persist, "DEVICE123");
+    const pending = refresh("old-refresh", controller.signal);
     controller.abort();
-    await expect(pending).rejects.toThrow("OIDC token refresh cancelled");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    deliver();
+    await expect(pending).rejects.toThrow("OIDC token persistence failed");
+    expect(persist).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls.slice(1).map((call) => new URLSearchParams((call[1] as RequestInit).body as string).get("token")))
+      .toEqual([issued.access_token, issued.refresh_token]);
+    for (const call of fetchMock.mock.calls.slice(1)) expect((call[1] as RequestInit).signal?.aborted).toBe(false);
+  });
+
+  it("bounds a cancelled credential request even when its transport never settles", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+      const controller = new AbortController();
+      const pending = refreshWithNoopPersistence()("old-refresh", controller.signal);
+      const assertion = expect(pending).rejects.toThrow("OIDC token refresh timed out");
+      controller.abort();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await assertion;
+    } finally { vi.useRealTimers(); }
   });
 
   it("preserves the prior refresh token when the provider omits it", async () => {
@@ -741,6 +766,26 @@ describe("Matrix 42 OAuth migration", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(["headers", "body"])("hands a late cancelled device grant to its caller at the %s boundary", async (boundary) => {
+    const controller = new AbortController();
+    let deliver!: () => void;
+    const issued = { access_token: "issued-access", refresh_token: "issued-refresh", token_type: "Bearer",
+      scope: "urn:matrix:client:api:* urn:matrix:client:device:DEVICE123" };
+    const late = boundary === "headers"
+      ? new Promise<Response>((resolve) => { deliver = () => resolve(response(issued)); })
+      : Promise.resolve(new Response(new ReadableStream({ start(stream) {
+        deliver = () => { stream.enqueue(new TextEncoder().encode(JSON.stringify(issued))); stream.close(); };
+      } })));
+    vi.stubGlobal("fetch", vi.fn(() => late));
+    const pending = waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
+      device_code: "device-code", user_code: "ABCD", verification_uri: "https://auth.example.test/device",
+      expires_in: 60, interval: 1,
+    }, controller.signal, "DEVICE123");
+    controller.abort();
+    deliver();
+    await expect(pending).resolves.toMatchObject(issued);
   });
 
   it("classifies a provider device polling error", async () => {

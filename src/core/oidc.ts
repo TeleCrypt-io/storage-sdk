@@ -487,7 +487,11 @@ async function requestWithTimeout<T>(
   consume: (response: Response, signal: AbortSignal) => Promise<T>,
   timeoutMs = OIDC_REQUEST_TIMEOUT_MS,
   externalSignal?: AbortSignal,
+  credentialRequest = false,
 ): Promise<T> {
+  // Issuing a credential is irreversible. Once started, finish within the
+  // request deadline and hand successful credentials to the caller for cleanup.
+  ensureOidcNotCancelled(externalSignal, operation);
   const controller = new AbortController();
   let timedOut = false;
   const timeout = setTimeout(() => {
@@ -496,7 +500,7 @@ async function requestWithTimeout<T>(
   }, timeoutMs);
   const abort = () => controller.abort();
   const signals = [externalSignal, init.signal].filter((signal): signal is AbortSignal => signal != null);
-  for (const signal of signals) {
+  for (const signal of credentialRequest ? [] : signals) {
     if (signal.aborted) controller.abort();
     else signal.addEventListener("abort", abort, { once: true });
   }
@@ -1044,6 +1048,7 @@ export async function waitForDeviceCodeLogin(
         },
         Math.min(OIDC_REQUEST_TIMEOUT_MS, remaining),
         signal,
+        true,
       );
       if (!response.ok && !isRecord(body)) {
         throw providerResponseFailure(
@@ -1063,7 +1068,6 @@ export async function waitForDeviceCodeLogin(
           ) {
             throw new OidcValidationError("OIDC device authorization returned an unexpected granted scope");
           }
-          ensureOidcNotCancelled(signal, "device authorization");
           return tokenResponse;
         } catch (error) {
           if (error instanceof OidcRequestCancelledError) throw error;
@@ -1235,6 +1239,7 @@ export async function completeAuthorizationCodeFlow(
       },
       OIDC_REQUEST_TIMEOUT_MS,
       signal,
+      true,
     );
     if (!response.ok) {
       throw providerResponseFailure(
@@ -1267,7 +1272,6 @@ export async function completeAuthorizationCodeFlow(
       ...normalized,
       scope: grantedScope,
     };
-    ensureOidcNotCancelled(signal, "authorization code exchange");
     return {
       tokenResponse,
       oidcClientSettings: { clientId: context.clientId, issuer: context.authMetadata.issuer },
@@ -1532,7 +1536,6 @@ async function refreshOidcToken(
         throw invalidResponse("OIDC token refresh returned an invalid expiry");
       }
       validateBearerTokenResponse(data);
-      ensureOidcNotCancelled(signal, "token refresh");
       return {
         accessToken,
         // RFC 6749 permits the provider to omit refresh_token when it remains
@@ -1543,7 +1546,7 @@ async function refreshOidcToken(
             ? undefined
             : new Date(Date.now() + expiresIn * 1000),
       };
-    }, OIDC_REFRESH_TIMEOUT_MS, signal);
+    }, OIDC_REFRESH_TIMEOUT_MS, signal, true);
   } catch (error) {
     if (error instanceof StorageError || error instanceof AggregateError) throw error;
     throw formatProviderFailure("token refresh", error);
@@ -1651,7 +1654,7 @@ function createOidcCleanupSignal(): { signal: AbortSignal; close: () => void } {
  * Builds the `tokenRefreshFunction` `TeleCryptIOStorage.createFromOidc`
  * expects: refreshes via the internal OAuth request, then calls `onPersist`
  * with the new tokens before returning them — so a caller's adapter-specific
- * persistence (CLI: profile file; UI: localStorage) always sees a refresh
+ * persistence (CLI: profile file; UI: sessionStorage) always sees a refresh
  * that just happened, not just ones it initiated itself.
  */
 export function buildTokenRefreshFunction(

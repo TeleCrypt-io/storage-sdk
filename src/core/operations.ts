@@ -76,9 +76,7 @@ export interface DeleteFileOptions extends OperationOptions {
 }
 
 /**
- * Production Synapse enforces the built-in rc_messages budget (per-account
- * burst 10, refill 1/5s) on every room/state mutation the tree operations
- * issue. A delete/decline sequence (kick members + leave + forget) can
+ * Synapse enforces its configured native rate limits on room/state mutations. A delete/decline sequence (kick members + leave + forget) can
  * exceed the burst within seconds, so each operation retries on 429 with the
  * server-advised backoff. Mirrors the harness library suite's
  * `withRateLimitRetry`; must not mask non-rate-limit failures.

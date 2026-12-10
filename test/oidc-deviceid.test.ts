@@ -207,6 +207,25 @@ describe("authorization context replay and tamper protection", () => {
     );
   });
 
+  it.each(["headers", "body"])("returns cancelled code-exchange credentials for caller cleanup at the %s boundary", async (boundary) => {
+    const storage = new MemoryStorage();
+    const { state } = await beginForCallback(storage);
+    const controller = new AbortController();
+    let deliver!: () => void;
+    const tokens = { token_type: "Bearer", access_token: "issued-access", refresh_token: "issued-refresh",
+      scope: "urn:matrix:client:api:* urn:matrix:client:device:CALLBACK123" };
+    const late = boundary === "headers"
+      ? new Promise<Response>((resolve) => { deliver = () => resolve(new Response(JSON.stringify(tokens))); })
+      : Promise.resolve(new Response(new ReadableStream({ start(stream) {
+        deliver = () => { stream.enqueue(new TextEncoder().encode(JSON.stringify(tokens))); stream.close(); };
+      } })));
+    vi.stubGlobal("fetch", vi.fn(() => late));
+    const pending = completeAuthorizationCodeFlow("authorization-code", state, controller.signal);
+    controller.abort();
+    deliver();
+    await expect(pending).resolves.toMatchObject({ tokenResponse: tokens });
+  });
+
   it("consumes a valid context before exchange and rejects replay", async () => {
     const storage = new MemoryStorage();
     const { state } = await beginForCallback(storage);
