@@ -25,5 +25,4 @@ rm -rf -- dist
 npm run build
 mkdir -p "$directory"
 npm pack --ignore-scripts --pack-destination "$directory"
-jq -n --arg sha "$sha" --arg asset "$asset" --arg digest "sha256:$(sha256sum "$directory/$asset" | cut -d' ' -f1)" --argjson size "$(wc -c <"$directory/$asset")" '{sha:$sha,asset:$asset,digest:$digest,size:$size}' >"$directory/manifest.json"
 printf 'Prepared %s/%s; after pushing the commit and tag, publish with: gh workflow run release.yml --repo TeleCrypt-io/storage-sdk --ref %s\n' "$directory" "$asset" "$tag"

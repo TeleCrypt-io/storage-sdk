@@ -69,6 +69,9 @@ export type OidcTokenEndpointMetadata = Pick<
 
 const AUTHORIZATION_CONTEXT_PREFIX = "telecrypt:oauth2:pkce:v1:";
 const PKCE_VERIFIER_PATTERN = /^[A-Za-z0-9._~-]{43,128}$/;
+// Matrix 42 OAuth2 network/device-grant methods use global fetch without a
+// signal or redirect option. Keep bounded credential requests here; native
+// PKCE generation and response/scope primitives are shared below.
 const OIDC_REQUEST_TIMEOUT_MS = 30_000;
 const OIDC_REFRESH_TIMEOUT_MS = 30_000;
 const OIDC_CLEANUP_TIMEOUT_MS = 30_000;
@@ -606,69 +609,21 @@ function validateAuthMetadata(value: unknown): OidcClientConfig {
     throw new StorageError("OIDC authorization context has invalid auth metadata");
   }
   const metadata = value as unknown as Record<string, unknown>;
-  // Validate the stable Matrix auth-metadata contract locally. The Matrix SDK
-  // guard currently models revocation_endpoint as required even though the
-  // protocol makes it optional; substituting a fake endpoint there would turn
-  // malformed metadata into a trusted credential destination.
-  for (const name of [
-    "issuer",
-    "authorization_endpoint",
-    "registration_endpoint",
-    "token_endpoint",
-  ]) {
+  // Upstream still requires revocation_endpoint; Matrix makes it optional.
+  const requiredStrings = ["issuer", "authorization_endpoint", "registration_endpoint", "token_endpoint"];
+  for (const name of [...requiredStrings, "revocation_endpoint", "device_authorization_endpoint", "account_management_uri"]) {
     const field = metadata[name];
-    if (
-      field !== undefined &&
-      (typeof field !== "string" ||
-        field.length === 0 ||
-        /[\u0000-\u001f\u007f]/.test(field))
-    ) {
+    if (field === undefined && !requiredStrings.includes(name)) continue;
+    if (typeof field !== "string" || field.length === 0 || /[\u0000-\u001f\u007f]/.test(field)) {
       throw new StorageError("OIDC authorization context has invalid auth metadata");
     }
   }
-  for (const name of ["issuer", "authorization_endpoint", "registration_endpoint", "token_endpoint"]) {
-    if (metadata[name] === undefined) {
-      throw new StorageError("OIDC authorization context has invalid auth metadata");
-    }
-  }
-  for (const name of [
-    "revocation_endpoint",
-    "device_authorization_endpoint",
-    "account_management_uri",
-  ]) {
+  const requiredArrays = ["response_types_supported", "grant_types_supported", "code_challenge_methods_supported"];
+  for (const name of [...requiredArrays, "response_modes_supported", "prompt_values_supported", "account_management_actions_supported"]) {
     const field = metadata[name];
-    if (
-      field !== undefined &&
-      (typeof field !== "string" ||
-        field.length === 0 ||
-        /[\u0000-\u001f\u007f]/.test(field))
-    ) {
-      throw new StorageError("OIDC authorization context has invalid auth metadata");
-    }
-  }
-  for (const name of [
-    "response_modes_supported",
-    "response_types_supported",
-    "grant_types_supported",
-    "code_challenge_methods_supported",
-    "prompt_values_supported",
-    "account_management_actions_supported",
-  ]) {
-    const field = metadata[name];
-    if (
-      field !== undefined &&
-      (!Array.isArray(field) || field.some(
-        (item) =>
-          typeof item !== "string" ||
-          item.length === 0 ||
-          /[\u0000-\u001f\u007f]/.test(item),
-      ))
-    ) {
-      throw new StorageError("OIDC authorization context has invalid auth metadata");
-    }
-  }
-  for (const name of ["response_types_supported", "grant_types_supported", "code_challenge_methods_supported"]) {
-    if (!Array.isArray(metadata[name]) || (metadata[name] as unknown[]).length === 0) {
+    if (field === undefined && !requiredArrays.includes(name)) continue;
+    if (!Array.isArray(field) || (requiredArrays.includes(name) && field.length === 0) ||
+        field.some((item) => typeof item !== "string" || item.length === 0 || /[\u0000-\u001f\u007f]/.test(item))) {
       throw new StorageError("OIDC authorization context has invalid auth metadata");
     }
   }
@@ -1496,128 +1451,102 @@ async function refreshOidcToken(
   const endpoint = exactEndpoint(tokenEndpoint, "token endpoint");
   const safeClientId = requireClientId(clientId);
   const safeRefreshToken = requireOpaqueString(refreshToken, "refresh token");
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), OIDC_REFRESH_TIMEOUT_MS);
-  const abortExternal = (): void => controller.abort(signal?.reason);
-  if (signal?.aborted) abortExternal();
-  else signal?.addEventListener("abort", abortExternal, { once: true });
   try {
-    const res = await raceWithAbort(
-      fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({
-          grant_type: "refresh_token",
-          refresh_token: safeRefreshToken,
-          client_id: safeClientId,
-        }).toString(),
-        signal: controller.signal,
-        redirect: "manual",
-      }),
-      controller.signal,
-      () =>
-        signal?.aborted
-          ? new StorageError("OIDC token refresh cancelled", {
-              cause: new OidcRequestCancelledError("token refresh"),
-            })
-          : new StorageError("OIDC token refresh timed out", {
-              cause: new OidcRequestTimeoutError("token refresh"),
-            }),
-    );
-    await assertNoRedirect(res, endpoint, "token refresh");
-    if (!res.ok) {
-      let body: ResponseText;
+    return await requestWithTimeout(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token", refresh_token: safeRefreshToken, client_id: safeClientId,
+      }).toString(),
+      redirect: "manual",
+    }, "token refresh", async (res, requestSignal) => {
+      await assertNoRedirect(res, endpoint, "token refresh");
+      if (!res.ok) {
+        let body: ResponseText;
+        try {
+          body = await readResponseText(res, requestSignal, "token refresh");
+        } catch (error) {
+          if (signal?.aborted || requestSignal.aborted) throw error;
+          throw new StorageError("OIDC token refresh error response could not be read", {
+            cause: diagnosticCause(error),
+          });
+        }
+        throw formatTokenRefreshFailure(res.status, body);
+      }
+      const body = await readResponseText(res, requestSignal, "token refresh");
+      const invalidResponse = (message: string, cause?: unknown): StorageError =>
+        new StorageError(message, {
+          cause: new OidcResponseError("token refresh", res.status, body.text, cause),
+        });
+      let data: unknown;
       try {
-        body = await readResponseText(res, controller.signal, "token refresh");
+        data = JSON.parse(body.text);
       } catch (error) {
-        if (signal?.aborted || controller.signal.aborted) throw error;
-        throw new StorageError("OIDC token refresh error response could not be read", {
-          cause: diagnosticCause(error),
+        throw new StorageError("OIDC token refresh returned an invalid response", {
+          cause: new OidcResponseError("token refresh", res.status, body.text, error),
         });
       }
-      throw formatTokenRefreshFailure(res.status, body);
-    }
-    const body = await readResponseText(res, controller.signal, "token refresh");
-    const invalidResponse = (message: string, cause?: unknown): StorageError =>
-      new StorageError(message, {
-        cause: new OidcResponseError("token refresh", res.status, body.text, cause),
-      });
-    let data: unknown;
-    try {
-      data = JSON.parse(body.text);
-    } catch (error) {
-      throw new StorageError("OIDC token refresh returned an invalid response", {
-        cause: new OidcResponseError("token refresh", res.status, body.text, error),
-      });
-    }
-    if (!data || typeof data !== "object") {
-      throw invalidResponse("OIDC token refresh returned an invalid response");
-    }
-    const record = data as Record<string, unknown>;
-    const accessToken = record.access_token;
-    const nextRefreshToken = record.refresh_token;
-    const grantedScope = record.scope;
-    const expiresIn = record.expires_in;
-    if (
-      typeof accessToken !== "string" ||
-      accessToken.trim() === "" ||
-      /[\s\u0000-\u001f\u007f]/.test(accessToken)
-    ) {
-      throw invalidResponse("OIDC token refresh returned no access token");
-    }
-    const tokenType = record.token_type;
-    if (typeof tokenType !== "string" || tokenType.toLowerCase() !== "bearer") {
-      throw invalidResponse("OIDC token refresh returned an invalid token type");
-    }
-    if (
-      nextRefreshToken !== undefined &&
-      (typeof nextRefreshToken !== "string" ||
-        nextRefreshToken.trim() === "" ||
-        /[\s\u0000-\u001f\u007f]/.test(nextRefreshToken))
-    ) {
-      throw invalidResponse("OIDC token refresh returned an invalid refresh token");
-    }
-    if (grantedScope !== undefined) {
-      if (typeof grantedScope !== "string") {
-        throw invalidResponse("OIDC token refresh returned an invalid scope");
+      if (!data || typeof data !== "object") {
+        throw invalidResponse("OIDC token refresh returned an invalid response");
       }
-      if (!scopeMatchesDevice(grantedScope, expectedDeviceId)) {
-        throw invalidResponse("OIDC token refresh returned an unexpected granted scope");
+      const record = data as Record<string, unknown>;
+      const accessToken = record.access_token;
+      const nextRefreshToken = record.refresh_token;
+      const grantedScope = record.scope;
+      const expiresIn = record.expires_in;
+      if (
+        typeof accessToken !== "string" ||
+        accessToken.trim() === "" ||
+        /[\s\u0000-\u001f\u007f]/.test(accessToken)
+      ) {
+        throw invalidResponse("OIDC token refresh returned no access token");
       }
-    } else {
-      throw invalidResponse("OIDC token refresh returned no device-bound scope");
-    }
-    if (
-      expiresIn !== undefined &&
-      (typeof expiresIn !== "number" ||
-        !Number.isSafeInteger(expiresIn) ||
-        expiresIn < 0)
-    ) {
-      throw invalidResponse("OIDC token refresh returned an invalid expiry");
-    }
-    ensureOidcNotCancelled(signal, "token refresh");
-    return {
-      accessToken,
-      // RFC 6749 permits the provider to omit refresh_token when it remains
-      // valid. Preserve the token that authorized this grant in that case.
-      refreshToken: nextRefreshToken === undefined ? safeRefreshToken : nextRefreshToken,
-      expiry:
-        expiresIn === undefined
-          ? undefined
-          : new Date(Date.now() + expiresIn * 1000),
-    };
+      const tokenType = record.token_type;
+      if (typeof tokenType !== "string" || tokenType.toLowerCase() !== "bearer") {
+        throw invalidResponse("OIDC token refresh returned an invalid token type");
+      }
+      if (
+        nextRefreshToken !== undefined &&
+        (typeof nextRefreshToken !== "string" ||
+          nextRefreshToken.trim() === "" ||
+          /[\s\u0000-\u001f\u007f]/.test(nextRefreshToken))
+      ) {
+        throw invalidResponse("OIDC token refresh returned an invalid refresh token");
+      }
+      if (grantedScope !== undefined) {
+        if (typeof grantedScope !== "string") {
+          throw invalidResponse("OIDC token refresh returned an invalid scope");
+        }
+        if (!scopeMatchesDevice(grantedScope, expectedDeviceId)) {
+          throw invalidResponse("OIDC token refresh returned an unexpected granted scope");
+        }
+      } else {
+        throw invalidResponse("OIDC token refresh returned no device-bound scope");
+      }
+      if (
+        expiresIn !== undefined &&
+        (typeof expiresIn !== "number" ||
+          !Number.isSafeInteger(expiresIn) ||
+          expiresIn < 0)
+      ) {
+        throw invalidResponse("OIDC token refresh returned an invalid expiry");
+      }
+      validateBearerTokenResponse(data);
+      ensureOidcNotCancelled(signal, "token refresh");
+      return {
+        accessToken,
+        // RFC 6749 permits the provider to omit refresh_token when it remains
+        // valid. Preserve the token that authorized this grant in that case.
+        refreshToken: nextRefreshToken === undefined ? safeRefreshToken : nextRefreshToken,
+        expiry:
+          expiresIn === undefined
+            ? undefined
+            : new Date(Date.now() + expiresIn * 1000),
+      };
+    }, OIDC_REFRESH_TIMEOUT_MS, signal);
   } catch (error) {
     if (error instanceof StorageError || error instanceof AggregateError) throw error;
-    if (signal?.aborted) {
-      throw new StorageError("OIDC token refresh cancelled", { cause: diagnosticCause(error) });
-    }
-    if (controller.signal.aborted) {
-      throw new StorageError("OIDC token refresh timed out", { cause: diagnosticCause(error) });
-    }
-    throw new StorageError("OIDC token refresh failed", { cause: diagnosticCause(error) });
-  } finally {
-    clearTimeout(timeout);
-    signal?.removeEventListener("abort", abortExternal);
+    throw formatProviderFailure("token refresh", error);
   }
 }
 

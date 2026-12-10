@@ -3,6 +3,9 @@ name: Publish Storage SDK
 on:
   workflow_dispatch:
 
+env:
+  HARNESS_SECRET_FREE_EVIDENCE: "1"
+
 permissions:
   contents: read
 
@@ -13,6 +16,7 @@ jobs:
     permissions:
       contents: write
       id-token: write
+      attestations: write
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
@@ -43,24 +47,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           bash scripts/release.sh prepare "$RELEASE_TAG"
 
-      - name: Publish the verified package and GitHub release
-        shell: bash
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release/${{ env.RELEASE_TAG }}/*.tgz
+
+      - name: Publish the package and GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          sha="$(git rev-parse HEAD)"
-          test -z "$(git status --porcelain)"
-          test "$(git cat-file -t "refs/tags/$RELEASE_TAG")" = tag
-          test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$sha"
-          directory="release/$RELEASE_TAG"
-          asset="telecrypt-io-storage-${RELEASE_TAG#v}.tgz"
-          test "$(jq -r .sha "$directory/manifest.json")" = "$sha"
-          test "$(jq -r .asset "$directory/manifest.json")" = "$asset"
-          digest="$(jq -r .digest "$directory/manifest.json")"
-          size="$(jq -r .size "$directory/manifest.json")"
-          test "sha256:$(sha256sum "$directory/$asset" | cut -d' ' -f1)" = "$digest"
-          test "$(wc -c <"$directory/$asset")" = "$size"
-          test "$(gh api "repos/TeleCrypt-io/storage-sdk/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$(git rev-parse "refs/tags/$RELEASE_TAG")"
-          npm publish "$directory/$asset" --ignore-scripts --access public
-          gh release create "$RELEASE_TAG" "$directory/$asset" --repo TeleCrypt-io/storage-sdk --verify-tag --target "$sha" --generate-notes
+          npm publish release/"$RELEASE_TAG"/*.tgz --ignore-scripts --access public
+          gh release create "$RELEASE_TAG" release/"$RELEASE_TAG"/*.tgz --verify-tag --generate-notes

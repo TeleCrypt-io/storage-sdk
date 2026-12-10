@@ -1,3 +1,4 @@
+import { registerMetadataRequest } from "./core/matrixCancellation.js";
 import {
   ClientEvent,
   createClient,
@@ -316,57 +317,6 @@ interface MatrixHttpTransport {
   ) => Promise<T>;
 }
 
-const metadataRequestSignals = new WeakMap<MatrixClient, Map<string, AbortSignal>>();
-const metadataSchedulers = new WeakMap<NonNullable<MatrixClient["scheduler"]>, Map<string, AbortSignal>>();
-
-/** Matrix's encrypted send API accepts a transaction ID but no request signal.
- * Attach the caller's signal only to that native transaction's HTTP request. */
-function registerMetadataRequest(client: MatrixClient, transactionId: string, signal: AbortSignal): () => void {
-  let signals = metadataRequestSignals.get(client);
-  if (!signals) {
-    signals = new Map();
-    const transport = requireMatrixHttpTransport(client);
-    const original = transport.authedRequest.bind(transport);
-    const registered = signals;
-    transport.authedRequest = (method, path, query, body, options) => {
-      const key = path.split("/").at(-1);
-      const requestSignal = key ? registered.get(decodeURIComponent(key)) : undefined;
-      return original(method, path, query, body,
-        requestSignal ? { ...options, abortSignal: requestSignal, localTimeoutMs: MATRIX_HTTP_TIMEOUT_MS } : options);
-    };
-    metadataRequestSignals.set(client, signals);
-  }
-  const scheduler = client.scheduler;
-  let queuedSignals = scheduler && metadataSchedulers.get(scheduler);
-  if (scheduler && !queuedSignals) {
-    queuedSignals = new Map();
-    const registered = queuedSignals;
-    const queueEvent = scheduler.queueEvent.bind(scheduler);
-    scheduler.queueEvent = (event) => {
-      const pending = queueEvent(event);
-      const transaction = event.getTxnId();
-      const requestSignal = transaction ? registered.get(transaction) : undefined;
-      if (!pending || !requestSignal) return pending;
-      return new Promise((resolve, reject) => {
-        const abort = () => {
-          const queue = scheduler.getQueueForEvent(event);
-          if (queue && queue.findIndex((candidate) => candidate.getId() === event.getId()) > 0 &&
-              scheduler.removeEventFromQueue(event)) {
-            requestSignal.removeEventListener("abort", abort);
-            reject(new StorageError("operation cancelled"));
-          }
-        };
-        requestSignal.addEventListener("abort", abort, { once: true });
-        if (requestSignal.aborted) queueMicrotask(abort);
-        pending.then(resolve, reject).finally(() => requestSignal.removeEventListener("abort", abort));
-      });
-    };
-    metadataSchedulers.set(scheduler, queuedSignals);
-  }
-  signals.set(transactionId, signal);
-  queuedSignals?.set(transactionId, signal);
-  return () => { signals.delete(transactionId); queuedSignals?.delete(transactionId); };
-}
 
 function matrixRequestTimeout(options?: MatrixRequestOptions): number | undefined {
   const value = options?.timeoutMs ?? options?.localTimeoutMs;
@@ -859,7 +809,7 @@ export class TeleCryptIOStorage {
     this.requireEncryptedStorageRoom(roomId);
     if (signal?.aborted) throw new StorageError("operation cancelled");
     const transactionId = signal ? this.client.makeTxnId() : undefined;
-    const unregister = signal && transactionId ? registerMetadataRequest(this.client, transactionId, signal) : undefined;
+    const unregister = signal && transactionId ? registerMetadataRequest(this.client, transactionId, signal, MATRIX_HTTP_TIMEOUT_MS) : undefined;
     let pending: ReturnType<MatrixClient["sendMessage"]>;
     try {
       pending = this.client.sendMessage(roomId, content as never, transactionId);

@@ -63,6 +63,10 @@ if [[ "${1:-}" == "--fresh" ]]; then
 fi
 
 mkdir -p "$DATA/synapse" "$DATA/mas"
+# The host-only parent protects generated secrets; image users must be able to
+# traverse their individual bind mounts with a restrictive operator umask.
+chmod 700 "$DATA"
+podman unshare chmod 755 "$DATA/synapse" "$DATA/mas"
 
 # Use the immutable published controller wheel directly on Python's import path.
 # This disposable fixture needs no custom Synapse image or container-time build.
@@ -174,6 +178,8 @@ fi
 # 4. (Re)start MAS. `mas-cli server` runs pending DB migrations itself on
 #    startup — no separate migrate step needed.
 # ---------------------------------------------------------------------------
+# Only this subtree is mounted into MAS; its parent stays private on the host.
+chmod 644 "$DATA/mas/config.yaml"
 podman_remove_container_if_present "$MAS"
 echo "==> starting MAS ($MAS)"
 podman run -d --name "$MAS" --network "$NET" \

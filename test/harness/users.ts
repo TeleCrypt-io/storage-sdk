@@ -65,8 +65,10 @@ export async function registerUserInMas(username: string, password: string): Pro
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
       const result = await execFileAsync("podman", args, { maxBuffer: Number.POSITIVE_INFINITY });
-      process.stdout.write(diagnostic(result.stdout));
-      process.stderr.write(diagnostic(result.stderr));
+      if (process.env.HARNESS_SECRET_FREE_EVIDENCE !== "1") {
+        process.stdout.write(diagnostic(result.stdout));
+        process.stderr.write(diagnostic(result.stderr));
+      }
       return;
     } catch (err) {
       const e = err as { stdout?: unknown; stderr?: unknown };
