@@ -1,5 +1,5 @@
 const DIAGNOSTIC_SECRET_FIELD = /(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?id|client[_-]?secret|user[_-]?id|device[_-]?id|authorization(?:[_-]?code)?|device[_-]?code|user[_-]?code|code[_-]?verifier|token|credential|private[_-]?key|encryption|signing|password|secret|api[_-]?key|recovery[_-]?key|cookie|session)/iu;
-const UNSTRUCTURED_SECRET_FIELD = /^(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|client[_-]?secret|code|state|code[_-]?verifier|device[_-]?code|(?:oidc[_-]?)?client[_-]?id|(?:matrix[_-]?)?(?:user|device)[_-]?id|mxid|email|username|recovery[_-]?key|private[_-]?key|key)$/iu;
+const UNSTRUCTURED_SECRET_FIELD = "(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|authorization|proxy-authorization|cookie|set-cookie|password|passwd|secret|credential|api[_-]?key|client[_-]?secret|code|state|code[_-]?verifier|device[_-]?code|(?:oidc[_-]?)?client[_-]?id|(?:matrix[_-]?)?(?:user|device)[_-]?id|mxid|email|username|recovery[_-]?(?:key|secret)|(?:secret[_-]?storage|private|encryption|signing)[_-]?key|encryption|signing|key)";
 const DIAGNOSTIC_EMAIL = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/giu;
 const DIAGNOSTIC_MXID = /@[A-Z0-9._=+\-/]+:[A-Z0-9.-]+/giu;
 const DIAGNOSTIC_ULID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/giu;
@@ -13,16 +13,12 @@ function sanitizeUnstructuredDiagnosticText(value: string): string {
     .replace(/\b(token[-_])[-A-Za-z0-9._~+/]+/giu, "$1<redacted>")
     .replace(/(Bearer\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',}]+)/giu, "$1<redacted>")
     .replace(
-      new RegExp(`(["'])([^"']+)\\1(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
-      (whole, quote: string, key: string, separator: string) =>
-        UNSTRUCTURED_SECRET_FIELD.test(key.replace(/\\(["'])/gu, "$1"))
-          ? `${quote}${key}${quote}${separator}"<redacted>"`
-          : whole,
+      new RegExp(`(["'])(${UNSTRUCTURED_SECRET_FIELD})\\1(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
+      (_whole, quote: string, key: string, separator: string) => `${quote}${key}${quote}${separator}"<redacted>"`,
     )
     .replace(
-      new RegExp(`\\b([A-Za-z][A-Za-z0-9_-]*)\\b(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
-      (whole, key: string, separator: string) =>
-        UNSTRUCTURED_SECRET_FIELD.test(key) ? `${key}${separator}"<redacted>"` : whole,
+      new RegExp(`\\b(${UNSTRUCTURED_SECRET_FIELD})\\b(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
+      (_whole, key: string, separator: string) => `${key}${separator}"<redacted>"`,
     )
     .replace(DIAGNOSTIC_EMAIL, "<redacted>")
     .replace(DIAGNOSTIC_MXID, "<redacted>")
