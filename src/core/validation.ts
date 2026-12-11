@@ -13,6 +13,8 @@ export function isValidName(value: unknown): value is string {
   return (
     typeof value === "string" &&
     value.length > 0 &&
+    value !== "." && value !== ".." &&
+    !/[\/\\\u202a-\u202e\u2066-\u2069]/u.test(value) &&
     !/[\u0000-\u001f\u007f]/.test(value)
   );
 }

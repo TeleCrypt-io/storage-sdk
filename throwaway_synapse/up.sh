@@ -22,9 +22,9 @@ cd "$(dirname "$0")"
 source ./fixture-common.sh
 
 SYN_IMG="ghcr.io/element-hq/synapse:v1.166.0@sha256:a307142714681c1e136c100273019f7e9cbf51068e243674b955f2718b3e1b26"
-POLICY_VERSION="0.6.7"
-POLICY_SHA256="2d56050454dc84ac45ebfe4b8ba75b82c7885578559e2c423797a97b974aef32"
-MAS_IMG="ghcr.io/element-hq/matrix-authentication-service:1.23.0"
+POLICY_VERSION="0.6.11"
+POLICY_SHA256="60df58b2e542ca57c0113bdd2d1a0d93f0fccb8d1b1172e9346b2149ae72a2e6"
+MAS_IMG="ghcr.io/element-hq/matrix-authentication-service:1.24.0@sha256:52c18ffcc940220a3b6aa5985b7e09d24ac27f5ed10a4d660c312e48f73ff105"
 PROXY_IMG="docker.io/library/caddy:2.11.4-alpine"
 PG_IMG="docker.io/library/postgres:17.11-bookworm"
 
@@ -68,15 +68,16 @@ mkdir -p "$DATA/synapse" "$DATA/mas"
 chmod 700 "$DATA"
 podman unshare chmod 755 "$DATA/synapse" "$DATA/mas"
 
-# Use the immutable published controller wheel directly on Python's import path.
-# This disposable fixture needs no custom Synapse image or container-time build.
-POLICY_WHEEL="$DATA/telecrypt_tc_controller-${POLICY_VERSION}-py3-none-any.whl"
-if [[ ! -f "$POLICY_WHEEL" ]]; then
+# Use the immutable standalone module from the selected Controlplane release.
+POLICY_DIR="$DATA/policy/tc_controller"
+mkdir -p "$POLICY_DIR"
+POLICY_MODULE="$POLICY_DIR/__init__.py"
+if [[ ! -f "$POLICY_MODULE" ]]; then
   curl --fail --silent --show-error --location \
-    "https://github.com/TeleCrypt-io/control-plane/releases/download/$POLICY_VERSION/$(basename "$POLICY_WHEEL")" \
-    --output "$POLICY_WHEEL"
+    "https://github.com/TeleCrypt-io/control-plane/releases/download/$POLICY_VERSION/__init__.py" \
+    --output "$POLICY_MODULE"
 fi
-printf '%s  %s\n' "$POLICY_SHA256" "$POLICY_WHEEL" | sha256sum --check
+printf '%s  %s\n' "$POLICY_SHA256" "$POLICY_MODULE" | sha256sum --check
 if podman_network_exists "$NET"; then
   :
 else
@@ -162,7 +163,7 @@ fi
 # ---------------------------------------------------------------------------
 if [[ ! -f "$DATA/mas/config.yaml" ]]; then
   echo "==> generating MAS config"
-  # MAS 1.23 defaults `config generate` to a file inside the container.  That
+  # MAS defaults `config generate` to a file inside the container.  That
   # leaves the host redirect empty, so MAS later reports "missing field
   # secrets".  Request stdout explicitly; the generated keys stay in this
   # disposable local fixture's ignored data directory.
@@ -195,8 +196,8 @@ echo "==> starting Synapse ($SYN)"
 podman run -d --name "$SYN" --network "$NET" \
   --no-healthcheck \
   -v "$DATA/synapse:/data:Z" \
-  -v "$POLICY_WHEEL:/tc-controller.whl:ro,Z" \
-  -e PYTHONPATH=/tc-controller.whl \
+  -v "$DATA/policy:/policy:ro,Z" \
+  -e PYTHONPATH=/policy \
   --entrypoint python3 \
   "$SYN_IMG" -m synapse.app.homeserver -c /data/homeserver.yaml
 

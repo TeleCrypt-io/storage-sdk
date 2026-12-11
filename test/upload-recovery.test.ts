@@ -146,12 +146,12 @@ describe("partial upload recovery", () => {
     );
   });
 
-  it("retains an orphan receipt when the attachment is definitively rejected", async () => {
+  it("deletes acknowledged media when the attachment is definitively rejected", async () => {
     const f = fixture();
     f.client.sendMessage.mockRejectedValue(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
-    await expect(f.upload()).rejects.toMatchObject({ name: "MutationPartialError", completedIds: [mediaId] });
-    expect(f.state()).toMatchObject({ mediaExists: true, attachmentExists: false });
-    expect(f.client.http.authedRequest).not.toHaveBeenCalled();
+    await expect(f.upload()).rejects.toMatchObject({ name: "StorageError" });
+    expect(f.state()).toMatchObject({ mediaExists: false, attachmentExists: false });
+    expect(f.client.http.authedRequest).toHaveBeenCalled();
     expect(f.client.redactEvent).not.toHaveBeenCalled();
   });
 
@@ -245,4 +245,20 @@ describe("partial upload recovery", () => {
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
     expect(f.client.redactEvent).not.toHaveBeenCalled();
   });
+});
+
+it("persists media acknowledgement before sending the attachment and updates it before listing", async () => {
+ const f = fixture();
+ const receipts: unknown[] = [];
+ const persist = vi.fn(async (receipt: unknown) => { receipts.push(receipt); });
+ f.client.sendMessage.mockImplementationOnce(async () => {
+  expect(receipts).toEqual([{ treeId, mediaId }]);
+  return { event_id: fileId };
+ });
+ f.client.sendStateEvent.mockImplementationOnce(async () => {
+  expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId }]);
+  return { event_id: "$listing" };
+ });
+ await f.storage.uploadFile(f.storage.getTree(treeId)!, "file.txt", new Uint8Array([1]).buffer, "text/plain", undefined, persist);
+ expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId }, null]);
 });

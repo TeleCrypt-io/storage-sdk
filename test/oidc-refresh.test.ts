@@ -444,9 +444,9 @@ describe("OIDC token refresh response validation", () => {
     const refresh = buildTokenRefreshFunction(
       {
         ...REFRESH_METADATA,
-        issuer: "https://mas.example.test/issuer",
-        token_endpoint: "https://oauth.example.net/v2/token",
-        revocation_endpoint: "https://oauth.example.net/v2/revoke",
+        issuer: "https://auth.example.test/issuer",
+        token_endpoint: "https://auth.example.test/v2/token",
+        revocation_endpoint: "https://auth.example.test/v2/revoke",
       },
       "client",
       async () => {},
@@ -455,7 +455,7 @@ describe("OIDC token refresh response validation", () => {
 
     await expect(refresh("refresh")).resolves.toMatchObject({ accessToken: "next-access" });
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://oauth.example.net/v2/token",
+      "https://auth.example.test/v2/token",
       expect.objectContaining({ redirect: "manual" }),
     );
   });
@@ -570,12 +570,12 @@ describe("Matrix 42 OAuth migration", () => {
   it("accepts auth endpoints hosted on a separate service advertised by the homeserver", async () => {
     const advertised: OidcClientConfig = {
       ...OAUTH_METADATA,
-      issuer: "https://mas.example.test/issuer",
-      authorization_endpoint: "https://login.example.net/authorize",
-      registration_endpoint: "https://login.example.net/register",
-      token_endpoint: "https://tokens.example.net/token",
-      revocation_endpoint: "https://tokens.example.net/revoke",
-      device_authorization_endpoint: "https://login.example.net/device",
+      issuer: "https://auth.example.test/issuer",
+      authorization_endpoint: "https://auth.example.test/authorize",
+      registration_endpoint: "https://auth.example.test/register",
+      token_endpoint: "https://auth.example.test/token",
+      revocation_endpoint: "https://auth.example.test/revoke",
+      device_authorization_endpoint: "https://auth.example.test/device",
     };
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(advertised)));
 
@@ -589,14 +589,14 @@ describe("Matrix 42 OAuth migration", () => {
   it("starts CLI device login at the separately advertised device endpoint", async () => {
     const advertised: OidcClientConfig = {
       ...OAUTH_METADATA,
-      issuer: "https://mas.example.test/issuer",
-      device_authorization_endpoint: "https://login.example.net/device",
-      token_endpoint: "https://tokens.example.net/token",
+      issuer: "https://auth.example.test/issuer",
+      device_authorization_endpoint: "https://auth.example.test/device",
+      token_endpoint: "https://auth.example.test/token",
     };
     const fetchMock = vi.fn().mockResolvedValue(response({
       device_code: "device-code",
       user_code: "ABCD",
-      verification_uri: "https://login.example.net/device",
+      verification_uri: "https://auth.example.test/device",
       expires_in: 300,
       interval: 5,
     }));
@@ -604,7 +604,7 @@ describe("Matrix 42 OAuth migration", () => {
 
     await startDeviceCodeLogin(advertised, "client-id", "DEVICE123");
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://login.example.net/device",
+      "https://auth.example.test/device",
       expect.objectContaining({ redirect: "manual" }),
     );
   });

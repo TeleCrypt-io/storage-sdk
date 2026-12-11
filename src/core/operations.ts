@@ -12,6 +12,7 @@
  */
 import {
   FileBranch,
+  type UploadReceiptWriter,
   readFileEventMetadata,
   TeleCryptIOStorage,
   TreeSpace,
@@ -68,6 +69,11 @@ export interface OperationOptions {
   signal?: AbortSignal;
   /** Optional wall-clock budget supplied by the caller. */
   timeoutMs?: number;
+}
+
+export interface UploadFileOptions extends OperationOptions {
+  /** Persist each acknowledged media receipt before publishing its attachment/listing. */
+  onUploadReceipt?: UploadReceiptWriter;
 }
 
 export interface DeleteFileOptions extends OperationOptions {
@@ -1782,7 +1788,7 @@ export async function uploadFile(
   name: string,
   bytes: Uint8Array,
   mimetype: string,
-  options?: OperationOptions,
+  options?: UploadFileOptions,
 ): Promise<FileInfo> {
   const deadline = createOperationDeadline(options);
   try {
@@ -1794,7 +1800,7 @@ export async function uploadFile(
     // when this operation's signal aborts.
     const tree = await resolveTree(storage, treeId, signal);
     const fileId = await withRateLimitRetry(
-      () => storage.uploadFile(tree, name, toArrayBuffer(bytes), mimetype, signal),
+      () => storage.uploadFile(tree, name, toArrayBuffer(bytes), mimetype, signal, options?.onUploadReceipt),
       signal,
     ).catch((error) => {
       if (error instanceof FileTooLargeError) throw error;

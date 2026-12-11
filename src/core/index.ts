@@ -7,3 +7,5 @@ export * from "./constants.js";
 export { cancelResponseBody, readResponseBody, ResponseBodyReadError } from "./http.js";
 export type { ResponseBody, ResponseBodyOptions } from "./http.js";
 export { isValidName, validateName } from "./validation.js";
+
+export type { UploadReceipt, UploadReceiptWriter } from "../TeleCryptIOStorage.js";

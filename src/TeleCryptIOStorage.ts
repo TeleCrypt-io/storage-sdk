@@ -63,6 +63,9 @@ import { DecryptionKeySafe, type KeySafePersistenceOptions } from "./key-safe.js
 import { prepareReaderHistorySharing } from "./sharing.js";
 import { deleteOwnedMedia, redactFile } from "./media.js";
 
+export interface UploadReceipt { treeId: string; mediaId: string; fileId?: string }
+export type UploadReceiptWriter = (receipt: UploadReceipt | null) => void | Promise<void>;
+
 export interface TreeSpace {
   readonly id: string;
   readonly room: { name: string };
@@ -85,6 +88,7 @@ export interface TreeSpace {
     info: Record<string, unknown>,
     additionalContent?: Record<string, unknown>,
     signal?: AbortSignal,
+    onReceipt?: UploadReceiptWriter,
   ): Promise<{ event_id: string }>;
 }
 
@@ -1282,6 +1286,7 @@ export class TeleCryptIOStorage {
     info: Record<string, unknown>,
     additionalContent?: Record<string, unknown>,
     signal?: AbortSignal,
+    onReceipt?: UploadReceiptWriter,
   ): Promise<{ event_id: string }> {
     validateFileName(name);
     // Refresh authoritative room state before publishing new encrypted
@@ -1295,12 +1300,15 @@ export class TeleCryptIOStorage {
     const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
     let mediaId: string | undefined;
     let fileId: string | undefined;
+    let receiptRecorded = false;
     try {
       const uploaded = await this.client.uploadContent(body, { includeFilename: false });
       if (typeof uploaded.content_uri !== "string" || uploaded.content_uri.length === 0) {
         throw new StorageError("encrypted media upload returned no content URI");
       }
       mediaId = uploaded.content_uri;
+      await onReceipt?.({ treeId, mediaId });
+      receiptRecorded = true;
       if (signal?.aborted) throw new StorageError("operation cancelled");
       await this.refreshRoomState(treeId, { signal });
       if (signal?.aborted) throw new StorageError("operation cancelled");
@@ -1317,6 +1325,7 @@ export class TeleCryptIOStorage {
         (sent as unknown as { event_id?: unknown } | undefined)?.event_id,
         "file upload response event ID",
       );
+      await onReceipt?.({ treeId, mediaId, fileId });
       if (signal?.aborted) throw new StorageError("operation cancelled");
       await this.client.sendStateEvent(
         treeId,
@@ -1326,6 +1335,7 @@ export class TeleCryptIOStorage {
       );
       if (signal?.aborted) throw new StorageError("operation cancelled");
       this.fileNames.set(this.fileNameKey(treeId, fileId), name);
+      await onReceipt?.(null);
       return { event_id: fileId };
     } catch (error) {
       const rejected = error instanceof MatrixError &&
@@ -1335,9 +1345,10 @@ export class TeleCryptIOStorage {
         throw new MutationOutcomeUnknownError("file upload", { cause: error });
       }
       let cause = error;
-      if (rejected && fileId) {
+      if (rejected || !receiptRecorded) {
         try {
           await this.cleanupFileUpload(treeId, mediaId, fileId);
+          await onReceipt?.(null);
         } catch (cleanupError) {
           cause = new AggregateError([error, cleanupError], "file upload failed and cleanup is incomplete");
         }
@@ -1884,8 +1895,8 @@ export class TeleCryptIOStorage {
       const branch = originalGetFile(fileId);
       return branch ? this.decorateFileBranch(tree.id, branch) : null;
     };
-    tree.createFile = (name, encryptedContents, info, additionalContent, signal) =>
-      this.createEncryptedFile(tree.id, name, encryptedContents, info, additionalContent, signal);
+    tree.createFile = (name, encryptedContents, info, additionalContent, signal, onReceipt) =>
+      this.createEncryptedFile(tree.id, name, encryptedContents, info, additionalContent, signal, onReceipt);
     return tree;
   }
 
@@ -1972,7 +1983,7 @@ export class TeleCryptIOStorage {
     // incomplete cleanup to the caller.
     const currentUserId = this.client.getUserId();
     const getSender = (event as { getSender?: () => string | null }).getSender;
-    if (!currentUserId || typeof getSender !== "function" || getSender() !== currentUserId) return false;
+    if (!currentUserId || typeof getSender !== "function" || getSender.call(event) !== currentUserId) return false;
     const eventId = validateMatrixEventId(event.getId(), "state event ID");
     await this.redactRelationLink(roomId, eventId, signal);
     return true;
@@ -2456,6 +2467,7 @@ export class TeleCryptIOStorage {
     data: ArrayBuffer,
     mimetype: string,
     signal?: AbortSignal,
+    onReceipt?: UploadReceiptWriter,
   ): Promise<string> {
     if (signal?.aborted) throw new StorageError("operation cancelled");
     validateFileName(name);
@@ -2473,6 +2485,7 @@ export class TeleCryptIOStorage {
         encrypted.info as unknown as Record<string, unknown>,
         { info: { mimetype, size: data.byteLength } },
         signal,
+        onReceipt,
       );
     } catch (error) {
       // Preserve acknowledged upload stages after cancellation as well.

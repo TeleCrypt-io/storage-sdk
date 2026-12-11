@@ -598,11 +598,13 @@ function validateTokenEndpointMetadata(metadata: OidcTokenEndpointMetadata): {
   tokenEndpoint: string;
   revocationEndpoint?: string;
 } {
-  parseHttpUrl(metadata.issuer, "issuer");
+  const issuer = parseHttpUrl(metadata.issuer, "issuer");
   const tokenEndpoint = parseHttpUrl(metadata.token_endpoint, "token endpoint");
+  if (tokenEndpoint.origin !== issuer.origin) throw new StorageError("OIDC token endpoint does not match issuer origin");
   let revocationEndpoint: string | undefined;
   if (metadata.revocation_endpoint !== undefined) {
     const parsed = parseHttpUrl(metadata.revocation_endpoint, "revocation endpoint");
+    if (parsed.origin !== issuer.origin) throw new StorageError("OIDC revocation endpoint does not match issuer origin");
     revocationEndpoint = parsed.toString();
   }
   return { tokenEndpoint: tokenEndpoint.toString(), revocationEndpoint };
@@ -637,7 +639,7 @@ function validateAuthMetadata(value: unknown): OidcClientConfig {
 /** TeleCrypt's extra trust boundary for browser state rehydration. */
 function validateTrustedAuthMetadata(value: unknown): OidcClientConfig {
   const metadata = validateAuthMetadata(value);
-  parseHttpUrl(metadata.issuer, "issuer");
+  const issuer = parseHttpUrl(metadata.issuer, "issuer");
   const endpoints: Array<[string, unknown]> = [
     ["authorization endpoint", metadata.authorization_endpoint],
     ["registration endpoint", metadata.registration_endpoint],
@@ -650,12 +652,14 @@ function validateTrustedAuthMetadata(value: unknown): OidcClientConfig {
     endpoints.push(["device authorization endpoint", metadata.device_authorization_endpoint]);
   }
   for (const [name, value] of endpoints) {
-    parseHttpUrl(value, name);
+    if (parseHttpUrl(value, name).origin !== issuer.origin) {
+      throw new StorageError("OIDC endpoint does not match issuer origin");
+    }
   }
   return metadata;
 }
 
-function validateDeviceAuthorizationSession(value: unknown): DeviceAuthorizationResponse {
+function validateDeviceAuthorizationSession(value: unknown, issuer: string): DeviceAuthorizationResponse {
   try {
     validateDeviceAuthorizationResponse(value);
   } catch (error) {
@@ -664,9 +668,9 @@ function validateDeviceAuthorizationSession(value: unknown): DeviceAuthorization
   const session = value as DeviceAuthorizationResponse;
   requireOpaqueString(session.device_code, "device code");
   requireOpaqueString(session.user_code, "user code");
-  parseSafeRedirectUri(session.verification_uri, "verification URI");
+  if (parseSafeRedirectUri(session.verification_uri, "verification URI").origin !== new URL(issuer).origin) throw new StorageError("OIDC verification URI does not match issuer origin");
   if (session.verification_uri_complete !== undefined) {
-    parseSafeRedirectUri(session.verification_uri_complete, "complete verification URI");
+    if (parseSafeRedirectUri(session.verification_uri_complete, "complete verification URI").origin !== new URL(issuer).origin) throw new StorageError("OIDC verification URI does not match issuer origin");
   }
   if (
     !Number.isSafeInteger(session.expires_in) ||
@@ -969,7 +973,7 @@ export async function startDeviceCodeLogin(
     }
     let session: DeviceAuthorizationResponse;
     try {
-      session = validateDeviceAuthorizationSession(body);
+      session = validateDeviceAuthorizationSession(body, safeAuthMetadata.issuer);
     } catch (error) {
       throw responseValidationFailure(
         "device authorization",
@@ -1009,7 +1013,7 @@ export async function waitForDeviceCodeLogin(
     if (signal?.aborted) throw new OidcRequestCancelledError("device authorization");
     const safeAuthMetadata = validateTrustedAuthMetadata(authMetadata);
     const safeClientId = requireClientId(clientId);
-    const safeSession = validateDeviceAuthorizationSession(session);
+    const safeSession = validateDeviceAuthorizationSession(session, safeAuthMetadata.issuer);
     const requestedDeviceId = expectedDeviceId ?? deviceAuthorizationDeviceIds.get(session as unknown as object);
     if (requestedDeviceId === undefined) {
       throw new StorageError("OIDC device authorization requires an expected device ID");

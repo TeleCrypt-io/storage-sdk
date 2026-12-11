@@ -177,11 +177,11 @@ describe("authorization context replay and tamper protection", () => {
     const storage = new MemoryStorage();
     const metadata = {
       ...METADATA,
-      issuer: "https://mas.login.example.net/tenant",
+      issuer: "https://login.example.net/tenant",
       authorization_endpoint: "https://login.example.net/authorize",
       registration_endpoint: "https://login.example.net/register",
-      token_endpoint: "https://tokens.example.net/oauth/token",
-      revocation_endpoint: "https://tokens.example.net/oauth/revoke",
+      token_endpoint: "https://login.example.net/oauth/token",
+      revocation_endpoint: "https://login.example.net/oauth/revoke",
     };
     const { state, authorizationUrl } = await beginForCallback(
       storage,
@@ -202,7 +202,7 @@ describe("authorization context replay and tamper protection", () => {
       oidcClientSettings: { issuer: metadata.issuer },
     });
     expect(fetchMock).toHaveBeenCalledWith(
-      "https://tokens.example.net/oauth/token",
+      "https://login.example.net/oauth/token",
       expect.objectContaining({ redirect: "manual" }),
     );
   });

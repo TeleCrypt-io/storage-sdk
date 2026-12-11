@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import { isValidName, validateName } from "../src/index.js";
 
 describe("name contract", () => {
-  it("accepts the full remote name contract, including path-like labels", () => {
-    expect(isValidName("folder/file.txt")).toBe(true);
+  it("rejects path separators, traversal names and bidi overrides", () => {
+    for (const name of ["folder/file.txt", "folder\\file.txt", ".", "..", "bad\u202ename", "bad\u2066name"]) expect(isValidName(name)).toBe(false);
+    expect(isValidName("résumé 2026.txt")).toBe(true);
   });
 
   it("rejects empty and control-character names", () => {
