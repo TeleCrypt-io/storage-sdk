@@ -1,3 +1,5 @@
+import { createClient } from "matrix-js-sdk";
+import { registerMetadataRequest } from "../src/core/matrixCancellation.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { describe, expect, it, vi } from "vitest";
@@ -26,6 +28,33 @@ function responseWithReader(reader: {
 }
 
 describe("HTTP cancellation", () => {
+  it("uses each metadata transaction's own deadline", async () => {
+    const server = createServer(() => {});
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("local server did not bind");
+    const client = createClient({ baseUrl: `http://127.0.0.1:${address.port}`, accessToken: "fixture-token" });
+    const signal = new AbortController().signal;
+    try {
+      const first = registerMetadataRequest(client, "first", signal, 40);
+      await expect(client.http.authedRequest(Method.Put, "/rooms/room/send/m.room.encrypted/first", undefined, {})).rejects.toThrow();
+      first();
+      const second = registerMetadataRequest(client, "second", signal, 240);
+      let complete = false;
+      const request = client.http.authedRequest(Method.Put, "/rooms/room/send/m.room.encrypted/second", undefined, {})
+        .catch(() => { complete = true; });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      expect(complete).toBe(false);
+      await request;
+      expect(complete).toBe(true);
+      second();
+    } finally {
+      client.stopClient(); server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   it("reads a valid Matrix sync response after the 30-second long poll", async () => {
     const syncResponse = {
       next_batch: "s31",

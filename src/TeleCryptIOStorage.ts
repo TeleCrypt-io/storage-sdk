@@ -2580,6 +2580,7 @@ export class TeleCryptIOStorage {
     else signal?.addEventListener("abort", abortExternal, { once: true });
     let ciphertext: ArrayBuffer;
     let retriedAuthentication = false;
+    let redirects = 0;
     try {
       for (;;) {
         const res = await raceWithAbort(
@@ -2620,6 +2621,7 @@ export class TeleCryptIOStorage {
           }
           cancelResponseBody(res);
           if (redirectError) throw redirectError;
+          if (++redirects > 5) throw new Error("media download exceeded redirect limit");
           currentUrl = nextUrl!;
           continue;
         }

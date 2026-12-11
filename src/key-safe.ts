@@ -1,7 +1,8 @@
-import { MatrixError, MatrixEvent, type MatrixClient } from "matrix-js-sdk";
+import { ClientEvent, MatrixError, MatrixEvent, type MatrixClient } from "matrix-js-sdk";
 import { Method } from "matrix-js-sdk/lib/http-api/method.js";
 import { ClientPrefix } from "matrix-js-sdk/lib/http-api/prefix.js";
 import { decodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key.js";
+import { CryptoEvent } from "matrix-js-sdk/lib/crypto-api/index.js";
 import type { CrossSigningKeys } from "matrix-js-sdk/lib/crypto-api/index.js";
 import type { KeyBackupInfo } from "matrix-js-sdk/lib/crypto-api/keybackup.js";
 import { encodeUri } from "matrix-js-sdk/lib/utils.js";
@@ -32,12 +33,32 @@ export class DecryptionKeySafe {
   private tail: Promise<unknown> = Promise.resolve();
   private secretRecordsRefreshed = false;
   private refreshedKeyDescriptorId: string | null = null;
+  private generation = 0;
+  private readyGeneration = -1;
+  private invalidate = (): void => {
+    this.generation++;
+    this.secretRecordsRefreshed = false;
+    this.refreshedKeyDescriptorId = null;
+  };
   constructor(
     private client: MatrixClient,
     private withKey: WithKey,
     private options: KeySafePersistenceOptions = {},
     private startSync?: (signal?: AbortSignal) => Promise<void>,
   ) {}
+  private observing = false;
+  private observe(): void {
+    if (this.observing) return;
+    this.observing = true;
+    this.client.on(ClientEvent.Sync, this.invalidate);
+    this.client.on(ClientEvent.AccountData, (event) => {
+      if (/^m\.(secret_storage\.|cross_signing\.|megolm_backup\.)/u.test(event.getType())) this.invalidate();
+    });
+    this.client.on(CryptoEvent.KeyBackupStatus, this.invalidate);
+    this.client.on(CryptoEvent.KeyBackupFailed, this.invalidate);
+    this.client.on(CryptoEvent.DevicesUpdated, this.invalidate);
+    this.client.on(CryptoEvent.UserTrustStatusChanged, this.invalidate);
+  }
 
   private active(signal?: AbortSignal): void {
     if (signal?.aborted) throw new StorageError("operation cancelled");
@@ -71,6 +92,7 @@ export class DecryptionKeySafe {
     } finally { database.close(); }
   }
   private async save(value: LocalState): Promise<void> {
+    this.invalidate();
     const previous = await this.local();
     await this.local(value);
     try { await this.options.onKeySafeStateChanged?.(); }
@@ -186,8 +208,14 @@ export class DecryptionKeySafe {
     }, signal);
   }
   async requireReady(options: KeySafeOptions = {}): Promise<void> {
+    this.observe();
+    this.active(options.signal);
+    if (this.readyGeneration === this.generation) return;
+    const generation = this.generation;
     const status = await this.getStatus(options.signal);
+    this.active(options.signal);
     if (status.state !== "ready") throw new StorageError("Set up or unlock the Decryption Key Safe before using storage");
+    if (generation === this.generation) this.readyGeneration = generation;
   }
 
   /** Re-publish the same native signed records after an interrupted upload. */

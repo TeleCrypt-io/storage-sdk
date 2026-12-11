@@ -1,7 +1,7 @@
 import type { MatrixClient } from "matrix-js-sdk";
 import { StorageError } from "./errors.js";
 
-const metadataRequestSignals = new WeakMap<MatrixClient, Map<string, AbortSignal>>();
+const metadataRequestSignals = new WeakMap<MatrixClient, Map<string, { signal: AbortSignal; timeoutMs: number }>>();
 const metadataSchedulers = new WeakMap<NonNullable<MatrixClient["scheduler"]>, Map<string, AbortSignal>>();
 
 /** Matrix 42 sendEvent accepts no AbortSignal and scheduler.queueEvent has no
@@ -16,9 +16,9 @@ export function registerMetadataRequest(client: MatrixClient, transactionId: str
     const registered = signals;
     transport.authedRequest = (method, path, query, body, options) => {
       const key = path.split("/").at(-1);
-      const requestSignal = key ? registered.get(decodeURIComponent(key)) : undefined;
+      const request = key ? registered.get(decodeURIComponent(key)) : undefined;
       return original(method, path, query, body,
-        requestSignal ? { ...options, abortSignal: requestSignal, localTimeoutMs: timeoutMs } : options);
+        request ? { ...options, abortSignal: request.signal, localTimeoutMs: request.timeoutMs } : options);
     };
     metadataRequestSignals.set(client, signals);
   }
@@ -49,7 +49,7 @@ export function registerMetadataRequest(client: MatrixClient, transactionId: str
     };
     metadataSchedulers.set(scheduler, queuedSignals);
   }
-  signals.set(transactionId, signal);
+  signals.set(transactionId, { signal, timeoutMs });
   queuedSignals?.set(transactionId, signal);
   return () => { signals.delete(transactionId); queuedSignals?.delete(transactionId); };
 }

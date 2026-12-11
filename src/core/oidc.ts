@@ -1,3 +1,5 @@
+import { sanitizeDiagnosticText } from "./diagnostics.js";
+export { sanitizeDiagnosticText } from "./diagnostics.js";
 /**
  * Shared OIDC/MAS login building blocks — used by BOTH the CLI (device-code
  * grant) and the web UI (authorization-code + PKCE). Browser-safe (no
@@ -133,48 +135,6 @@ class OidcValidationError extends StorageError {
   }
 }
 
-const DIAGNOSTIC_SECRET_FIELD = /(?:access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?id|client[_-]?secret|user[_-]?id|device[_-]?id|authorization(?:[_-]?code)?|device[_-]?code|user[_-]?code|code[_-]?verifier|token|credential|private[_-]?key|encryption|signing|password|secret|api[_-]?key|recovery[_-]?key|cookie|session)/iu;
-const DIAGNOSTIC_EMAIL = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9-]+(?:\.[A-Z0-9-]+)+/giu;
-const DIAGNOSTIC_MXID = /@[A-Z0-9._=+\-/]+:[A-Z0-9.-]+/giu;
-const DIAGNOSTIC_ULID = /\b[0-9A-HJKMNP-TV-Z]{26}\b/giu;
-
-/** Existing fallback for plain or malformed provider diagnostics. */
-function sanitizeUnstructuredDiagnosticText(value: string): string {
-  const quotedValue = `"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,};\\]]+`;
-  return value
-    .replace(/(Bearer\s+)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s"',}]+)/giu, "$1<redacted>")
-    .replace(
-      new RegExp(`(["'])([^"']+)\\1(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
-      (whole, quote: string, key: string, separator: string) =>
-        DIAGNOSTIC_SECRET_FIELD.test(key.replace(/\\(["'])/gu, "$1"))
-          ? `${quote}${key}${quote}${separator}"<redacted>"`
-          : whole,
-    )
-    .replace(
-      new RegExp(`\\b([A-Za-z][A-Za-z0-9_-]*)\\b(\\s*[:=]\\s*)(${quotedValue})`, "giu"),
-      (whole, key: string, separator: string) =>
-        DIAGNOSTIC_SECRET_FIELD.test(key) ? `${key}${separator}"<redacted>"` : whole,
-    )
-    .replace(DIAGNOSTIC_EMAIL, "<redacted>")
-    .replace(DIAGNOSTIC_MXID, "<redacted>")
-    .replace(DIAGNOSTIC_ULID, "<redacted>")
-    .replace(/[\r\n\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ")
-    .trim();
-}
-
-/** Redact recognized secret fields and identifiers in provider diagnostics.
- * Structured JSON uses decoded property names at every depth; the text fallback
- * is limited to patterns recognized in unstructured input. */
-export function sanitizeDiagnosticText(value: string): string {
-  try {
-    return JSON.stringify(JSON.parse(value), (key, item: unknown) => {
-      if (DIAGNOSTIC_SECRET_FIELD.test(key)) return "<redacted>";
-      return typeof item === "string" ? sanitizeUnstructuredDiagnosticText(item) : item;
-    });
-  } catch {
-    return sanitizeUnstructuredDiagnosticText(value);
-  }
-}
 
 class OidcResponseError extends Error {
   readonly status: number;

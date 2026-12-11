@@ -1,6 +1,7 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it, vi } from "vitest";
-import { MatrixError } from "matrix-js-sdk";
+import { EventEmitter } from "node:events";
+import { MatrixError, ClientEvent } from "matrix-js-sdk";
 import { encodeRecoveryKey } from "matrix-js-sdk/lib/crypto-api/recovery-key.js";
 import { DecryptionKeySafe } from "../src/key-safe.js";
 import { listVaults } from "../src/core/operations.js";
@@ -57,7 +58,10 @@ function fixture() {
     checkKeyBackupAndEnable: vi.fn(async () => { active = backup?.version ?? null; }),
     restoreKeyBackup: vi.fn(async () => ({ imported: 0, total: 0 })),
   };
+  const events = new EventEmitter();
   const client = {
+    on: events.on.bind(events),
+    emit: events.emit.bind(events),
     getUserId: () => "@owner:test", getDeviceId: () => "DEVICE",
     getCrypto: () => crypto,
     secretStorage: {
@@ -272,4 +276,19 @@ describe("mandatory Decryption Key Safe", () => {
     expect(await f.safe.getStatus()).toEqual({ state: "ready" });
     expect(f.crypto.createRecoveryKeyFromPassphrase).toHaveBeenCalledOnce();
   });
+  it("reuses readiness until sync or relevant account data changes", async () => {
+    const f = fixture();
+    await f.safe.setup(); await f.safe.confirmSaved();
+    await f.safe.requireReady();
+    f.client.http.authedRequest.mockClear();
+    await f.safe.requireReady(); await f.safe.requireReady();
+    expect(f.client.http.authedRequest).not.toHaveBeenCalled();
+    f.client.emit(ClientEvent.Sync, "SYNCING");
+    await f.safe.requireReady();
+    expect(f.client.http.authedRequest).toHaveBeenCalled();
+    f.removeBackup();
+    f.client.emit(ClientEvent.AccountData, { getType: () => "m.megolm_backup.v1" });
+    await expect(f.safe.requireReady()).rejects.toThrow("Decryption Key Safe");
+  });
+
 });

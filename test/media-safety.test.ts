@@ -270,6 +270,17 @@ describe("media safety bounds", () => {
     );
   });
 
+  it("bounds same-origin redirect cycles without replaying forever", async () => {
+    const client = mediaClient();
+    const request = vi.fn().mockImplementation(async () => new Response(null, {
+      status: 307, headers: { location: client.mxcUrlToHttp() },
+    }));
+    vi.stubGlobal("fetch", request);
+    const storage = new TeleCryptIOStorage(client as never);
+    await expect(storage.downloadFile(branch())).rejects.toMatchObject({ cause: { message: "media download exceeded redirect limit" } });
+    expect(request.mock.calls.length).toBeLessThan(10);
+  });
+
   it("rejects a cross-origin 307 redirect before a bearer replay", async () => {
     const first = new Response(null, {
       status: 307,

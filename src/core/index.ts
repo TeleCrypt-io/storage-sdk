@@ -9,3 +9,7 @@ export type { ResponseBody, ResponseBodyOptions } from "./http.js";
 export { isValidName, validateName } from "./validation.js";
 
 export type { UploadReceipt, UploadReceiptWriter } from "../TeleCryptIOStorage.js";
+
+export * from "./keyBackup.js";
+export { formatDiagnosticError, sanitizeDiagnosticError } from "./diagnostics.js";
+export * from "./logout.js";
