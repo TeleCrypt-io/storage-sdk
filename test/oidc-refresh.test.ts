@@ -35,6 +35,14 @@ afterEach(() => {
 });
 
 describe("OIDC token refresh response validation", () => {
+  it.each(["token_endpoint", "revocation_endpoint"])("rejects %s outside the issuer before sending credentials", (field) => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(() => buildTokenRefreshFunction({ ...REFRESH_METADATA, [field]: "https://untrusted.test/endpoint" }, "client", async () => {}, "DEVICE123"))
+      .toThrow("does not match issuer origin");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it.each(["headers", "body"])("settles a cancelled grant at the %s boundary before revoking its credentials", async (boundary) => {
     const controller = new AbortController();
     let deliver!: () => void;
