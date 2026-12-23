@@ -148,3 +148,15 @@ describe("crypto bootstrap", () => {
   });
 
 });
+
+it("clears a synchronously failed sync start before retrying", async () => {
+  const client = {
+    getCrypto: () => ({ setDeviceIsolationMode: vi.fn() }),
+    startClient: vi.fn().mockImplementationOnce(() => { throw new Error("synchronous start failure"); }).mockResolvedValue(undefined),
+    stopClient: vi.fn(), getSyncState: () => SyncState.Prepared,
+  };
+  const storage = new TeleCryptIOStorage(client as never);
+  await expect(storage.startSync()).rejects.toThrow("synchronous start failure");
+  await expect(storage.startSync()).resolves.toBeUndefined();
+  expect(client.startClient).toHaveBeenCalledTimes(2);
+});

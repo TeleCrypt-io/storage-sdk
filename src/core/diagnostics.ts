@@ -56,6 +56,7 @@ function formatDiagnosticValue(value: unknown, seen: Set<object>): string {
   if (value === null) return "null";
   if (value === undefined) return "undefined";
   if (typeof value !== "object") return sanitizeDiagnosticText(String(value));
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return "<response bytes omitted>";
   if (seen.has(value)) return "[circular diagnostic reference]";
   seen.add(value);
 

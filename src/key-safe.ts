@@ -13,6 +13,8 @@ export interface KeySafeStatus {
   state: "setup-required" | "confirmation-required" | "restore-required" | "ready";
   recoveryKey?: string;
 }
+export function isKeySafeReady(status: KeySafeStatus | null | undefined): boolean { return status?.state === "ready"; }
+
 export interface KeySafePersistenceOptions {
   persistentCryptoStore?: boolean;
   cryptoDatabasePrefix?: string;
@@ -102,13 +104,17 @@ export class DecryptionKeySafe {
     }
   }
   private serial<T>(operation: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-    const result = this.tail.then(operation);
+    let started = false;
+    const result = this.tail.then(() => { this.active(signal); started = true; return operation(); }).catch((error) => {
+      if (signal?.aborted) throw new StorageError("operation cancelled", { cause: error });
+      throw error;
+    });
     this.tail = result.catch(() => undefined);
     if (!signal) return result;
-    if (signal.aborted) return Promise.reject(new StorageError("operation cancelled"));
     return new Promise<T>((resolve, reject) => {
-      const abort = () => reject(new StorageError("operation cancelled"));
+      const abort = () => { if (!started) reject(new StorageError("operation cancelled")); };
       signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
       result.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
     });
   }
@@ -214,8 +220,14 @@ export class DecryptionKeySafe {
     const generation = this.generation;
     const status = await this.getStatus(options.signal);
     this.active(options.signal);
-    if (status.state !== "ready") throw new StorageError("Set up or unlock the Decryption Key Safe before using storage");
+    if (!isKeySafeReady(status)) throw new StorageError("Set up or unlock the Decryption Key Safe before using storage");
     if (generation === this.generation) this.readyGeneration = generation;
+  }
+
+  async requireLogoutAllowed(options: { abandonUnconfirmedRecoveryKey?: boolean } = {}): Promise<void> {
+    if ((await this.local()).recoveryKey && !options.abandonUnconfirmedRecoveryKey) {
+      throw new StorageError("Save and explicitly confirm the new Recovery Key before logout. Deliberate abandonment permanently locks access to the created Safe.");
+    }
   }
 
   /** Re-publish the same native signed records after an interrupted upload. */
@@ -298,7 +310,8 @@ export class DecryptionKeySafe {
       this.active(signal);
       await crypto.loadSessionBackupPrivateKeyFromSecretStorage();
       await crypto.checkKeyBackupAndEnable();
-      if (!(await this.signingReady()) || !(await crypto.getActiveSessionBackupVersion())) {
+      const currentBackup = await this.serverBackup(signal);
+      if (!(await this.signingReady()) || !currentBackup?.version || await crypto.getActiveSessionBackupVersion() !== currentBackup.version) {
         throw new StorageError("Decryption Key Safe setup has not finished; retry with the same saved key");
       }
     }, signal);
@@ -341,6 +354,7 @@ export class DecryptionKeySafe {
     const options = { signal };
     return this.serial(async () => {
       this.active(options.signal);
+      if ((await this.local()).recoveryKey) throw new StorageError("Save the new Recovery Key and explicitly confirmSaved before restoring on this client");
       let privateKey: Uint8Array<ArrayBuffer>;
       try { privateKey = decodeRecoveryKey(recoveryKey); }
       catch (cause) { throw new StorageError("Invalid Decryption Key Safe key", { cause }); }
@@ -371,7 +385,7 @@ export class DecryptionKeySafe {
         if (!(await this.signingReady())) throw new StorageError("This login's account signing setup is incomplete");
         this.active(options.signal);
         const currentBackup = await this.serverBackup(options.signal);
-        if (!currentBackup?.version) throw new StorageError("Decryption Key Safe backup is unavailable");
+        if (!currentBackup?.version || await this.crypto().getActiveSessionBackupVersion() !== currentBackup.version) throw new StorageError("Decryption Key Safe backup is unavailable");
         await this.save({ confirmed: true, keyId: key[0], backupVersion: currentBackup.version });
         return { imported: result.imported, total: result.total, state: "ready" };
       }, options.signal);

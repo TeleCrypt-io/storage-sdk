@@ -53,7 +53,7 @@ function makeFixture(
     setName: vi.fn(),
     delete: vi.fn(),
     getFileInfo: vi.fn().mockResolvedValue({
-      info: { url: "mxc://example.test/cross-client-media" },
+      info: { url: "mxc://example.test/crossclientmediaxxxxxxxx" },
       httpUrl: "https://matrix.example.test/media",
     }),
     getFileEvent: vi.fn(),
@@ -124,7 +124,7 @@ function makeFixture(
       canRedact: true,
     })),
     getOriginalFileEvent: vi.fn(async () => ({
-      getContent: () => ({ msgtype: "m.file", body: "cross-client.txt", file: { url: "mxc://example.test/cross-client-media" } }),
+      getContent: () => ({ msgtype: "m.file", body: "cross-client.txt", file: { url: "mxc://example.test/crossclientmediaxxxxxxxx" } }),
       isRedacted: () => shared.redacted,
     })),
     getFileMetadataEventId: vi.fn(async () => shared.branchContent.metadata_event_id ?? null),

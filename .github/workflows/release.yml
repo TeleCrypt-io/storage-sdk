@@ -10,14 +10,9 @@ permissions:
   contents: read
 
 jobs:
-  publish:
+  prepare:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-      artifact-metadata: write
     env:
       RELEASE_TAG: ${{ github.ref_name }}
     steps:
@@ -48,6 +43,33 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           bash scripts/release.sh prepare "$RELEASE_TAG"
 
+      - uses: actions/upload-artifact@v6
+        with:
+          name: prepared-release
+          path: release/${{ env.RELEASE_TAG }}/
+          if-no-files-found: error
+
+  publish:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      RELEASE_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: prepared-release
+          path: release/${{ env.RELEASE_TAG }}/
+      - uses: actions/setup-node@v7.0.0
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - uses: actions/attest@v4
         with:
           subject-path: release/${{ env.RELEASE_TAG }}/*.tgz
@@ -57,4 +79,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           npm publish release/"$RELEASE_TAG"/*.tgz --ignore-scripts --access public
-          gh release create "$RELEASE_TAG" release/"$RELEASE_TAG"/*.tgz --verify-tag --generate-notes
+          gh release create "$RELEASE_TAG" release/"$RELEASE_TAG"/*.tgz --repo "${{ github.repository }}" --verify-tag --generate-notes

@@ -3,4 +3,10 @@
 The sole public authority for current TeleCrypt project facts, architecture, responsibilities,
 principles, limits, and user-visible behavior is https://www.telecrypt.io/llms.txt.
 
-Repository-specific SDK usage and development instructions remain in README.md and RELEASING.md.
+Repository-specific SDK usage and development instructions remain in README.md and scripts/release.sh.
+
+Uploads use UploadResult/UploadPartialError with named media, attachment, metadata and listing
+acknowledgements. Persist receipts and exact BackupTarget records until settled or explicitly
+cleaned up. Pending local Recovery Key setup requires explicit saved-key confirmation; logout
+must protect it unless the user deliberately abandons access. The functional fixture uses the
+standalone Synapse policy module. Node support matches the client minimum in package.json.

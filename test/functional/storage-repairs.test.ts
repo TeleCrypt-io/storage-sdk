@@ -1,3 +1,4 @@
+import { storageFixture } from "../harness/storageFixture.js";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { MatrixEvent } from "matrix-js-sdk";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
@@ -5,14 +6,13 @@ import { writeFile } from "node:fs/promises";
 import { TeleCryptIOStorage } from "../../src/TeleCryptIOStorage.js";
 import * as core from "../../src/core/operations.js";
 import { MutationOutcomeUnknownError, MutationPartialError } from "../../src/core/errors.js";
-import { registerTestUser, loginNewDevice } from "../harness/users.js";
+import { loginNewDevice } from "../harness/users.js";
 import { waitFor } from "../harness/waitFor.js";
 
 const output = process.env.STORAGE_TRUST_RESULTS_PATH;
 const findings: Record<string, unknown> = {};
-const clients: TeleCryptIOStorage[] = [];
-const rooms: Array<{ storage: TeleCryptIOStorage; id: string }> = [];
-const files: Array<{ storage: TeleCryptIOStorage; room: string; id: string }> = [];
+const fixture = storageFixture();
+const { rooms, files, openStorage, storageUser, upload } = fixture;
 const nativeFetch = globalThis.fetch.bind(globalThis);
 let owner: Awaited<ReturnType<typeof storageUser>>;
 let reader: Awaited<ReturnType<typeof storageUser>>;
@@ -29,44 +29,13 @@ let blockAllBackups = false;
 let failCleanupRoom: string | undefined;
 afterEach(() => { blockedBackupToken = undefined; blockAllBackups = false; failEventId = undefined; failCleanupRoom = undefined; });
 
-async function openStorage(user: Awaited<ReturnType<typeof registerTestUser>>) {
-  const storage = await TeleCryptIOStorage.create({
-    ...user,
-    baseUrl: "http://localhost:8008",
-    serverName: "localhost:8008",
-    persistentCryptoStore: false,
-  });
-  clients.push(storage);
-  return storage;
-}
-
-async function storageUser(prefix: string) {
-  const user = await registerTestUser(prefix);
-  const storage = await openStorage(user);
-  const { recoveryKey } = await storage.keySafe.setup();
-  await storage.keySafe.confirmSaved();
-  return { user, storage, recoveryKey };
-}
-
 async function save(name: string, value: unknown) {
   findings[name] = value;
   if (output) await writeFile(output, JSON.stringify(findings, null, 2) + "\n", { mode: 0o600 });
 }
 
-async function vault(name: string, readers: Array<Awaited<ReturnType<typeof storageUser>>> = [reader]) {
-  const result = await core.createVault(owner.storage, name);
-  rooms.push({ storage: owner.storage, id: result.id });
-  for (const member of readers) {
-    await core.shareVault(owner.storage, result.id, member.user.userId, "viewer");
-    await core.joinVault(member.storage, result.id);
-  }
-  return result;
-}
-
-async function upload(storage: TeleCryptIOStorage, room: string, name: string, text: string) {
-  const file = await core.uploadFile(storage, room, name, new TextEncoder().encode(text), "text/plain");
-  files.push({ storage, room, id: file.id });
-  return file;
+function vault(name: string, readers: Array<Awaited<ReturnType<typeof storageUser>>> = [reader]) {
+  return fixture.vault(owner.storage, name, readers);
 }
 
 async function holdOwnerSync(room: string) {
@@ -136,16 +105,7 @@ beforeAll(async () => {
 afterAll(async () => {
   resumeOwnerSync();
   vi.restoreAllMocks();
-  const failures: string[] = [];
-  for (const file of files.reverse()) {
-    try { await core.deleteFile(file.storage, file.room, file.id); }
-    catch (error) { failures.push(`file: ${String(error)}`); }
-  }
-  for (const room of rooms.reverse()) {
-    try { await core.deleteVault(room.storage, room.id); }
-    catch (error) { failures.push(`room: ${String(error)}`); }
-  }
-  for (const client of clients) client.getClient().stopClient();
+  const failures = await fixture.cleanup();
   await save("cleanup", { failures });
   expect(failures).toEqual([]);
 }, 120000);

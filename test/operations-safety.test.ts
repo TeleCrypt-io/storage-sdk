@@ -20,6 +20,7 @@ import {
   deleteFolder,
   deleteVault,
   createSubfolder,
+  createVault,
   downloadFile as downloadCoreFile,
   getMyVaultRole,
   getFileDetails,
@@ -62,7 +63,8 @@ function makeTree(id: string, name: string, isTopLevel: boolean): TestTree {
     room,
     isTopLevel,
     getDirectories: () => children,
-    setChildLinks: (next: TreeSpace[]) => { children = next; },
+    parents: [] as string[],
+    setChildLinks: (next: TreeSpace[]) => { children = next; for (const child of next) (child as unknown as { parents: string[] }).parents = [id]; },
     getTestMembers: () => members.map((member) => ({ ...member })),
     setTestMembers: (next: TestMember[]) => { members = next.map((member) => ({ ...member })); },
     setTestMemberMembership: (userId: string, membership: string) => {
@@ -79,25 +81,17 @@ function makeTree(id: string, name: string, isTopLevel: boolean): TestTree {
       if (current) current.role = role;
       else members.push({ userId, role, membership: "invite" });
     }),
-    invite: vi.fn(async (userId: string) => {
-      const current = members.find((member) => member.userId === userId);
-      if (current) current.membership = current.membership === "join" ? "join" : "invite";
-      else members.push({ userId, role: "viewer", membership: "invite" });
-    }),
-    setPermissions: vi.fn(async (userId: string, role: string) => {
-      const current = members.find((member) => member.userId === userId);
-      if (current) current.role = role;
-      else members.push({ userId, role, membership: "invite" });
-    }),
     listFiles: () => [],
   } as unknown as TestTree;
-  currentState.getStateEvents = (type: string) =>
-    type === EventType.SpaceChild
+  currentState.getStateEvents = (type: string, key?: string) =>
+    encryptedStorageStateEvent(type, key) ?? (type === EventType.SpaceParent
+      ? ((tree as unknown as { parents: string[] }).parents).filter((p) => !key || p === key).map((id) => ({ getStateKey: () => id, getContent: () => ({ via: ["example.test"] }) }))
+      : type === EventType.SpaceChild
       ? children.map((child) => ({
           getStateKey: () => child.id,
           getContent: () => ({ via: ["example.test"] }),
         }))
-      : null;
+      : null);
   return tree;
 }
 
@@ -249,7 +243,7 @@ describe("operation safety", () => {
 
   function deletionFixture({
     id = "$v1",
-    mediaId = "mxc://example.test/v1",
+    mediaId = "mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx",
     renameId,
     owner = "@owner:example.test",
     userId = owner,
@@ -423,7 +417,7 @@ getDomain: () => "example.test",
   }
 
   it("deletes physical media before redacting its attachment", async () => {
-    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/Opaque_%2F-AbC" });
+    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/OpaqueAbCxxxxxxxxxxxxxxx" });
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({ id: "$v1", deleted: true });
     expect(fixture.client.http.authedRequest).toHaveBeenNthCalledWith(2,
       "PUT", `/rooms/${encodeURIComponent(fixture.tree.id)}/redact/%24v1/test-txn`, undefined,
@@ -431,7 +425,7 @@ getDomain: () => "example.test",
       { prefix: "/_matrix/client/v3", abortSignal: expect.any(AbortSignal) },
     );
     expect(fixture.client.http.authedRequest).toHaveBeenNthCalledWith(1,
-      "DELETE", "/media/Opaque_%252F-AbC", undefined, undefined,
+      "DELETE", "/media/OpaqueAbCxxxxxxxxxxxxxxx", undefined, undefined,
       { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: expect.any(AbortSignal) });
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
     expect(fixture.listing.isRedacted()).toBe(false);
@@ -457,7 +451,7 @@ getDomain: () => "example.test",
   });
 
   it("serializes the standard redaction content on the wire", async () => {
-    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/Opaque_%2F-AbC" });
+    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/OpaqueAbCxxxxxxxxxxxxxxx" });
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
       if (_init?.method === "PUT") fixture.markRedacted();
       return Response.json({ event_id: "$redaction" });
@@ -477,7 +471,7 @@ getDomain: () => "example.test",
   });
 
   it("reconciles the removed file state before reporting deletion success", async () => {
-    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/v1" });
+    const fixture = deletionFixture({ id: "$v1", mediaId: "mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx" });
 
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toEqual({
       id: "$v1",
@@ -504,25 +498,25 @@ getDomain: () => "example.test",
     const fixture = deletionFixture();
     fixture.markRedacted();
     fixture.client.http.authedRequest.mockRejectedValueOnce(new Error("disk unavailable"));
-    const options = { mediaUri: "mxc://example.test/v1" };
+    const options = { mediaUri: "mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx" };
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", options)).rejects.toThrow("physical media deletion failed");
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", options)).resolves.toEqual({ id: "$v1", deleted: true });
     expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(2);
-    expect(fixture.client.http.authedRequest).toHaveBeenLastCalledWith("DELETE", "/media/v1", undefined, undefined,
+    expect(fixture.client.http.authedRequest).toHaveBeenLastCalledWith("DELETE", "/media/vxxxxxxxxxxxxxxxxxxxxxxx", undefined, undefined,
       { prefix: "/_matrix/client/unstable/io.telecrypt", abortSignal: expect.any(AbortSignal) });
   });
 
   it("keeps uploader authorization for redacted-attachment cleanup", async () => {
     const fixture = deletionFixture({ userId: "@bob:example.test" });
     fixture.markRedacted();
-    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", { mediaUri: "mxc://example.test/v1" })).rejects.toThrow("only the file uploader");
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1", { mediaUri: "mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx" })).rejects.toThrow("only the file uploader");
     expect(fixture.client.http.authedRequest).not.toHaveBeenCalled();
   });
 
   it("reports a failed redaction and retries with the original file ID", async () => {
     const fixture = deletionFixture();
     fixture.client.http.authedRequest.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error("redaction failed"));
-    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toThrow("file redaction failed");
+    await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).rejects.toMatchObject({ code: "MUTATION_PARTIAL", completedIds: ["mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx"] });
     await expect(deleteFile(fixture.storage, fixture.tree.id, "$v1")).resolves.toMatchObject({ deleted: true });
     expect(fixture.client.http.authedRequest).toHaveBeenCalledTimes(4);
     expect(fixture.client.redactEvent).not.toHaveBeenCalled();
@@ -554,7 +548,7 @@ getDomain: () => "example.test",
   it("deletes only the original uploader-authored event, leaving encrypted rename history intact", async () => {
     const fixture = deletionFixture({
       id: "$v1",
-      mediaId: "mxc://example.test/v1",
+      mediaId: "mxc://example.test/vxxxxxxxxxxxxxxxxxxxxxxx",
       renameId: "$rename",
     });
 
@@ -678,13 +672,13 @@ getDomain: () => "example.test",
     const storage = { keySafe: { requireReady: async () => undefined },
       getClient: () => ({ getUserId: () => "@owner:example.test" }),
       getTree: () => tree,
-      uploadFile: vi.fn().mockResolvedValue(file.id),
+      uploadFile: vi.fn(async (_tree, _name, _data, _mime, _signal, receipt) => { await receipt({ treeId: tree.id, mediaId: "mxc://example.test/uploadedxxxxxxxxxxxxxxxx", fileId: file.id, metadataEventId: file.id, listingEventId: "$listing" }); return file.id; }),
       refreshRoomState,
     } as unknown as TeleCryptIOStorage;
 
     await expect(
       uploadFile(storage, tree.id, "nested.txt", new Uint8Array([1]), "text/plain"),
-    ).resolves.toEqual({ id: file.id, name: "nested.txt", mimetype: "text/plain", ownerUserId: "@owner:example.test" });
+    ).resolves.toMatchObject({ id: file.id, name: "nested.txt", mimetype: "text/plain", ownerUserId: "@owner:example.test", uploadReceipt: { mediaId: "mxc://example.test/uploadedxxxxxxxxxxxxxxxx", fileId: file.id, listingEventId: "$listing" } });
     expect(refreshRoomState).toHaveBeenCalledWith(
       tree.id,
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
@@ -701,7 +695,7 @@ getDomain: () => "example.test",
       const storage = { keySafe: { requireReady: async () => undefined },
         getClient: () => ({ getUserId: () => "@owner:example.test" }),
         getTree: () => tree,
-        uploadFile: vi.fn().mockResolvedValue("$unobserved"),
+        uploadFile: vi.fn(async (_tree, _name, _data, _mime, _signal, receipt) => { await receipt({ treeId: tree.id, mediaId: "mxc://example.test/uploadedxxxxxxxxxxxxxxxx", fileId: "$unobserved", metadataEventId: "$unobserved", listingEventId: "$listing" }); return "$unobserved"; }),
         refreshRoomState,
       } as unknown as TeleCryptIOStorage;
       const pending = uploadFile(
@@ -713,9 +707,9 @@ getDomain: () => "example.test",
       );
       const assertion = expect(pending).rejects.toMatchObject({
         code: "MUTATION_PARTIAL",
-        operation: "upload file",
-        completedIds: ["$unobserved"],
-        backupTargets: [{ treeId: tree.id, fileId: "$unobserved" }],
+        operation: "file upload", outcome: "committed-unobserved",
+        completedIds: ["mxc://example.test/uploadedxxxxxxxxxxxxxxxx", "$unobserved", "$listing"],
+        backupTargets: [{ treeId: tree.id, fileId: "$unobserved", mediaId: "mxc://example.test/uploadedxxxxxxxxxxxxxxxx", metadataEventId: "$unobserved", listingEventId: "$listing" }],
       });
 
       await vi.advanceTimersByTimeAsync(15_000);
@@ -1448,7 +1442,6 @@ getDomain: () => "example.test",
       getRoom: () => room,
       getRooms: () => [room],
       unstableGetFileTreeSpace: () => root,
-      http: { authedRequest: vi.fn().mockResolvedValue([]) },
       leave: vi.fn(),
       forget,
       http: {
@@ -1486,7 +1479,6 @@ getDomain: () => "example.test",
       getRoom: () => room,
       getRooms: () => [room],
       unstableGetFileTreeSpace: () => folder,
-      http: { authedRequest: vi.fn().mockResolvedValue([]) },
       leave: vi.fn(),
       forget,
       http: {
@@ -1927,6 +1919,8 @@ getDomain: () => "example.test",
     expect(refreshRoomState.mock.calls.map(([roomId]) => roomId)).toEqual([
       root.id,
       child.id,
+      child.id,
+      late.id,
       late.id,
       root.id,
       child.id,
@@ -2135,4 +2129,71 @@ getDomain: () => "example.test",
       code: "MUTATION_PARTIAL", operation: "unshare", completedIds: [root.id],
     });
   });
+});
+
+describe("reciprocal recursive access changes", () => {
+  function fixture() {
+    const root = makeTree("!access-root:example.test", "Root", true);
+    const child = makeTree("!access-child:example.test", "Child", false);
+    root.setChildLinks([child]);
+    const reader = "@reader:example.test";
+    for (const tree of [root, child]) tree.setTestMembers([{ userId: reader, role: "viewer", membership: "join" }]);
+    const client = {
+      ...sharingCrypto(), getUserId: () => "@owner:example.test", getRoom: roomLookup(root, child), joinRoom: vi.fn(),
+      ban: vi.fn(async (id: string, user: string) => setTestMembership([root, child], id, user, "ban")),
+    };
+    const storage = {
+      keySafe: { requireReady: async () => undefined }, getClient: () => client,
+      getTree: (id: string) => [root, child].find((t) => t.id === id),
+      refreshRoomState: vi.fn().mockResolvedValue(undefined), prepareTreePermissionsForAccessChange: vi.fn().mockResolvedValue(undefined),
+      listMembers: async (space: TreeSpace) => testMembers(space), getRoomMembership: testMembership([root, child]),
+    } as unknown as TeleCryptIOStorage;
+    return { root, child, reader, client, storage };
+  }
+  it.each(["share", "unshare"])("does not follow a one-way child link during %s", async (operation) => {
+    const f = fixture();
+    (f.child as unknown as { parents: string[] }).parents = [];
+    if (operation === "share") await shareVault(f.storage, f.root.id, f.reader, "editor");
+    else await unshareVault(f.storage, f.root.id, f.reader);
+    expect(f.child.invite).not.toHaveBeenCalled();
+    expect(f.child.setPermissions).not.toHaveBeenCalled();
+    expect(f.client.ban.mock.calls.every(([id]) => id === f.root.id)).toBe(true);
+    expect(f.client.joinRoom).not.toHaveBeenCalled();
+  });
+  it.each(["share", "unshare"])("never joins an invited child during %s", async (operation) => {
+    const f = fixture();
+    Object.assign(f.child.room, { getMyMembership: () => "invite" });
+    if (operation === "share") await shareVault(f.storage, f.root.id, f.reader, "editor");
+    else await unshareVault(f.storage, f.root.id, f.reader);
+    expect(f.client.joinRoom).not.toHaveBeenCalled();
+    expect(f.child.setPermissions).not.toHaveBeenCalled();
+    expect(f.client.ban.mock.calls.every(([id]) => id === f.root.id)).toBe(true);
+  });
+  it.each(["share", "unshare"])("rejects a non-Storage root before %s changes membership", async (operation) => {
+    const f = fixture();
+    f.root.room.currentState.getStateEvents = (() => null) as never;
+    await expect(operation === "share" ? shareVault(f.storage, f.root.id, f.reader, "editor") : unshareVault(f.storage, f.root.id, f.reader)).rejects.toThrow();
+    expect(f.client.ban).not.toHaveBeenCalled();
+    expect(f.root.invite).not.toHaveBeenCalled();
+  });
+  it("retains a late acknowledged share when cancellation stops descendant changes", async () => {
+    const f = fixture();
+    const gate = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    f.root.setTestMembers([]);
+    const invite = f.root.invite.bind(f.root);
+    f.root.invite = vi.fn(async (user: string) => { await gate.promise; return invite(user, false); });
+    const pending = shareVault(f.storage, f.root.id, f.reader, "viewer", { signal: controller.signal });
+    await vi.waitFor(() => expect(f.root.invite).toHaveBeenCalled());
+    controller.abort(); gate.resolve();
+    await expect(pending).rejects.toMatchObject({ code: "MUTATION_PARTIAL", operation: "share", completedIds: [f.root.id] });
+    expect(f.child.invite).not.toHaveBeenCalled();
+  });
+});
+
+
+it("preserves a definitive paid-only room denial instead of reporting an ambiguous creation", async () => {
+  const denial = new MatrixError({ errcode: "M_FORBIDDEN", error: "Storage rooms require a paid account" }, 403);
+  const storage = { keySafe: { requireReady: async () => undefined }, createTree: vi.fn().mockRejectedValue(denial) } as unknown as TeleCryptIOStorage;
+  await expect(createVault(storage, "Private")).rejects.toBe(denial);
 });

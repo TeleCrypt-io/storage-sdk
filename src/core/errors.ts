@@ -1,3 +1,6 @@
+import type { BackupTarget } from "./keyBackup.js";
+import type { UploadReceipt } from "../TeleCryptIOStorage.js";
+
 /** A user-facing operation error: a clean, prefix-free message meant to be
  * shown directly to a user — never a raw stack trace. Thrown for expected failure
  * conditions (bad login, wrong recovery key, missing file, vault, or folder, not
@@ -28,7 +31,7 @@ export class MutationPartialError extends StorageError {
   readonly completedIds: readonly string[];
   /** Room containing the partial mutation, when the operation can target a nested folder. */
   readonly treeId?: string;
-  readonly backupTargets: readonly { treeId: string; fileId?: string; metadataEventId?: string }[];
+  readonly backupTargets: readonly BackupTarget[];
 
   constructor(
     operation: string,
@@ -36,7 +39,7 @@ export class MutationPartialError extends StorageError {
     detail?: string,
     options?: ErrorOptions & {
       treeId?: string;
-      backupTargets?: readonly { treeId: string; fileId?: string; metadataEventId?: string }[];
+      backupTargets?: readonly BackupTarget[];
     },
   ) {
     super(
@@ -112,5 +115,25 @@ export class UndecryptableFileError extends StorageError {
       "downloadFile: could not read file info from the event — it is likely undecryptable on this device (missing Megolm session; restore a Recovery Key if setup is incomplete. If it was already restored, Matrix may not have delivered this room key to this device; membership does not replay it)",
     );
     this.name = "UndecryptableFileError";
+  }
+}
+
+/** Named acknowledgements survive every subsequent publication/backup failure. */
+export class UploadPartialError extends MutationPartialError {
+  readonly uploadReceipt: UploadReceipt;
+  readonly backupState: "pending" | "settled" | "not-required";
+  readonly outcome: "incomplete" | "committed-unobserved" | "pending-backup";
+  constructor(outcome: UploadPartialError["outcome"], receipt: UploadReceipt, cause: unknown, backupSettled = false) {
+    super("file upload", [receipt.mediaId, receipt.fileId, receipt.listingEventId].filter((id): id is string => !!id),
+      outcome === "incomplete"
+        ? "media accepted; attachment/listing incomplete. Retain the receipt and reconcile or explicitly clean up before retrying"
+        : outcome === "committed-unobserved"
+          ? "listing published but not observed locally. Refresh or settle backup; do not upload again"
+          : "upload committed; exact key backup is pending. Retry backup; do not upload again",
+      { cause, treeId: receipt.treeId, backupTargets: receipt.fileId ? [{ ...receipt, metadataEventId: receipt.metadataEventId ?? receipt.fileId }] : [] });
+    this.uploadReceipt = { ...receipt };
+    this.name = "UploadPartialError";
+    this.backupState = !receipt.fileId ? "not-required" : backupSettled ? "settled" : "pending";
+    this.outcome = outcome;
   }
 }

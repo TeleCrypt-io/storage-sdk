@@ -13,7 +13,7 @@ import {
   raceWithAbort,
   readMediaResponseBody,
   readResponseBody,
-  ResponseBodyReadError,
+  ResponseBodyReadError, partialResponseBody,
 } from "../src/core/http.js";
 
 function responseWithReader(reader: {
@@ -216,7 +216,7 @@ describe("HTTP cancellation", () => {
       caught = error;
     }
     expect(caught).toBeInstanceOf(ResponseBodyReadError);
-    expect((caught as ResponseBodyReadError).bytes).toEqual(new Uint8Array([1, 2, 3]));
+    expect(partialResponseBody(caught as ResponseBodyReadError)).toEqual(new Uint8Array([1, 2, 3]));
     expect((caught as ResponseBodyReadError).cause).toBe(readError);
   });
 

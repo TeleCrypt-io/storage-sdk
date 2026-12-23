@@ -8,7 +8,7 @@ import { StorageError } from "./core/errors.js";
  * A missing media object is an idempotent success, including retries after redaction failure.
  */
 export async function deleteOwnedMedia(client: MatrixClient, mediaUri: string, signal?: AbortSignal): Promise<void> {
-  const match = /^mxc:\/\/([^/]+)\/([^/?#]+)$/u.exec(mediaUri);
+  const match = /^mxc:\/\/([^/]+)\/([A-Za-z]{24})$/u.exec(mediaUri);
   if (!match) throw new StorageError("invalid media identifier");
   if (match[1] !== client.getDomain()) throw new StorageError("cannot delete remote media");
   try {

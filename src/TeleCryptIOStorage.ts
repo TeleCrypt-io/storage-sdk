@@ -32,6 +32,7 @@ import {
   MutationOutcomeUnknownError,
   MutationPartialError,
   RoomCreationAmbiguousError,
+  UploadPartialError,
   RoomCleanupIncompleteError,
   StorageError,
   UndecryptableFileError,
@@ -49,9 +50,9 @@ import {
   raceWithAbort,
   readMediaResponseBody,
   readResponseBody,
-  ResponseBodyReadError,
+  ResponseBodyReadError, partialResponseBody,
 } from "./core/http.js";
-import { sanitizeDiagnosticText } from "./core/oidc.js";
+import { sanitizeDiagnosticText, sanitizeDiagnosticError } from "./core/diagnostics.js";
 import {
   isStorageTreeRoom,
   STORAGE_ROOM_ENCRYPTION_ALGORITHM,
@@ -63,7 +64,7 @@ import { DecryptionKeySafe, type KeySafePersistenceOptions } from "./key-safe.js
 import { prepareReaderHistorySharing } from "./sharing.js";
 import { deleteOwnedMedia, redactFile } from "./media.js";
 
-export interface UploadReceipt { treeId: string; mediaId: string; fileId?: string }
+export interface UploadReceipt { treeId: string; mediaId: string; fileId?: string; metadataEventId?: string; listingEventId?: string }
 export type UploadReceiptWriter = (receipt: UploadReceipt | null) => void | Promise<void>;
 
 export interface TreeSpace {
@@ -707,7 +708,6 @@ export async function withTreeMutation<T>(
 export class TeleCryptIOStorage {
   private readonly decoratedTreeSpaces = new WeakSet<object>();
   private readonly decoratedFileBranches = new WeakMap<object, FileBranch>();
-  private readonly treeNames = new Map<string, string>();
   private readonly fileNames = new Map<string, string>();
 
   readonly keySafe: DecryptionKeySafe;
@@ -744,7 +744,7 @@ export class TeleCryptIOStorage {
   async startSync(signal?: AbortSignal): Promise<void> {
     if (this.syncStarted) return;
     if (this.syncInFlight) return this.syncInFlight;
-    const start = (async () => {
+    const start = Promise.resolve().then(async () => {
       try {
         TeleCryptIOStorage.throwIfAborted(signal);
         const timeoutMs = this.syncOptions.syncTimeoutMs ?? 15000;
@@ -770,7 +770,7 @@ export class TeleCryptIOStorage {
       } finally {
         this.syncInFlight = undefined;
       }
-    })();
+    });
     this.syncInFlight = start;
     return start;
   }
@@ -902,7 +902,6 @@ export class TeleCryptIOStorage {
         "the encrypted name was accepted but its pointer could not be written",
         { cause: error, treeId: roomId, backupTargets: [{ treeId: roomId, metadataEventId }] });
     }
-    this.treeNames.set(roomId, name);
   }
 
   private async getTreeMetadataEvent(roomId: string, options?: MatrixRequestOptions): Promise<MatrixEvent> {
@@ -948,7 +947,6 @@ export class TeleCryptIOStorage {
       throw error;
     }
     const content = event.getContent();
-    this.treeNames.set(roomId, content.body);
     return content.body;
   }
 
@@ -991,7 +989,7 @@ export class TeleCryptIOStorage {
             // The attachment contains the file key; a later rename may use a
             // different session. Both must be recoverable.
             events.push(await this.getOriginalFileEvent(treeId, fileId));
-            const metadataId = await this.getFileMetadataEventId(treeId, fileId, { signal });
+            const metadataId = options?.metadataEventId ?? await this.getFileMetadataEventId(treeId, fileId, { signal });
             if (metadataId && metadataId !== fileId) {
               events.push(await this.getFileRenameMetadataEvent(treeId, fileId, metadataId));
             }
@@ -1301,6 +1299,7 @@ export class TeleCryptIOStorage {
     let mediaId: string | undefined;
     let fileId: string | undefined;
     let receiptRecorded = false;
+    let listingEventId: string | undefined;
     try {
       const uploaded = await this.client.uploadContent(body, { includeFilename: false });
       if (typeof uploaded.content_uri !== "string" || uploaded.content_uri.length === 0) {
@@ -1311,6 +1310,7 @@ export class TeleCryptIOStorage {
       receiptRecorded = true;
       if (signal?.aborted) throw new StorageError("operation cancelled");
       await this.refreshRoomState(treeId, { signal });
+      this.requireEncryptedStorageRoom(treeId);
       if (signal?.aborted) throw new StorageError("operation cancelled");
       const fileContent: Record<string, unknown> = {
         ...additionalContent,
@@ -1325,17 +1325,18 @@ export class TeleCryptIOStorage {
         (sent as unknown as { event_id?: unknown } | undefined)?.event_id,
         "file upload response event ID",
       );
-      await onReceipt?.({ treeId, mediaId, fileId });
+      await onReceipt?.({ treeId, mediaId, fileId, metadataEventId: fileId });
       if (signal?.aborted) throw new StorageError("operation cancelled");
-      await this.client.sendStateEvent(
+      const listing = await this.client.sendStateEvent(
         treeId,
         UNSTABLE_MSC3089_BRANCH.name,
         { active: true, metadata_event_id: fileId } as never,
         fileId,
       );
+      listingEventId = validateMatrixEventId(listing.event_id, "file listing response event ID");
+      await onReceipt?.({ treeId, mediaId, fileId, metadataEventId: fileId, listingEventId });
       if (signal?.aborted) throw new StorageError("operation cancelled");
       this.fileNames.set(this.fileNameKey(treeId, fileId), name);
-      await onReceipt?.(null);
       return { event_id: fileId };
     } catch (error) {
       const rejected = error instanceof MatrixError &&
@@ -1345,7 +1346,7 @@ export class TeleCryptIOStorage {
         throw new MutationOutcomeUnknownError("file upload", { cause: error });
       }
       let cause = error;
-      if (rejected || !receiptRecorded) {
+      if (!listingEventId && (rejected || !receiptRecorded)) {
         try {
           await this.cleanupFileUpload(treeId, mediaId, fileId);
           await onReceipt?.(null);
@@ -1356,24 +1357,14 @@ export class TeleCryptIOStorage {
           throw new StorageError("file upload was rejected; uploaded media and attachment were removed", { cause: error });
         }
       }
-      throw new MutationPartialError(
-        "file upload",
-        fileId ? [mediaId, fileId] : [mediaId],
-        fileId
-          ? `upload outcome needs reconciliation in ${treeId}; keep these media and attachment IDs and use cleanupFileUpload before uploading again`
-          : "upload has no acknowledged attachment event; retain the media receipt and use cleanupFileUpload before uploading again",
-        {
-          cause,
-          treeId,
-          backupTargets: fileId ? [{ treeId, fileId }] : [],
-        },
-      );
+      throw new UploadPartialError(listingEventId ? "committed-unobserved" : "incomplete",
+        { treeId, mediaId, ...(fileId ? { fileId, metadataEventId: fileId } : {}), ...(listingEventId ? { listingEventId } : {}) }, cause);
     }
   }
 
   /**
-   * Discards a partial upload using its MutationPartialError.completedIds:
-   * [mediaId, fileId?]. Explicit cleanup also covers an unacknowledged listing.
+   * Discards a partial upload using its named uploadReceipt mediaId and fileId.
+   * Explicit cleanup also covers an unacknowledged listing.
    * Keep the same IDs after failure and retry this operation, not the upload.
    * Without an acknowledged attachment event, deletes the media through the owner-only endpoint.
    */
@@ -2017,8 +2008,9 @@ export class TeleCryptIOStorage {
     ).catch((error: unknown) => {
       // createRoom is a server-side mutation. A rejected HTTP promise does
       // not prove that the request was rejected before commit, so every
-      // non-validation failure follows the reconciliation path instead of a
+      // non-validation/definitive-policy failure follows reconciliation instead of a
       // retryable generic error that could orphan a second room.
+      if (error instanceof MatrixError && error.errcode === "M_FORBIDDEN") throw error;
       if (error instanceof RoomCreationAmbiguousError) throw error;
       throw new RoomCreationAmbiguousError(operation, error);
     });
@@ -2479,14 +2471,14 @@ export class TeleCryptIOStorage {
     try {
       // Let the in-flight request settle so the uploader can retain returned
       // media/event IDs on cancellation, then stop before the next write.
-      response = await tree.createFile(
+      response = await withTreeMutation(this.client, () => tree.createFile(
         name,
         new Uint8Array(encrypted.data),
         encrypted.info as unknown as Record<string, unknown>,
         { info: { mimetype, size: data.byteLength } },
         signal,
         onReceipt,
-      );
+      ), signal);
     } catch (error) {
       // Preserve acknowledged upload stages after cancellation as well.
       if (error instanceof MutationOutcomeUnknownError || error instanceof MutationPartialError) throw error;
@@ -2646,13 +2638,13 @@ export class TeleCryptIOStorage {
           } catch (bodyError) {
             const partial =
               bodyError instanceof ResponseBodyReadError
-                ? sanitizeDiagnosticText(new TextDecoder().decode(bodyError.bytes))
+                ? sanitizeDiagnosticText(new TextDecoder().decode(partialResponseBody(bodyError)))
                 : "";
             const readFailure =
               bodyError instanceof ResponseBodyReadError
                 ? new Error(
                     `media error response body could not be read${partial === "" ? "" : `: ${partial}`}`,
-                    { cause: bodyError },
+                    { cause: bodyError.cause === undefined ? undefined : sanitizeDiagnosticError(bodyError.cause) },
                   )
                 : bodyError;
             throw new AggregateError(

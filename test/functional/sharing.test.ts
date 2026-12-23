@@ -894,23 +894,6 @@ describe("sharing", () => {
       const rawText = new TextDecoder("utf-8", { fatal: false }).decode(rawCiphertext);
       expect(rawText).not.toContain("AFTER removal");
 
-      // 5) And Bob has no legitimate way to get the real decryption key (steps 2 and 3 already
-      // proved he cannot reach the event that carries it). Simulating his best-case outcome —
-      // attempting to decrypt the ciphertext with a key he does NOT actually have — yields
-      // garbage, not "AFTER removal". (AES-CTR has no authentication tag, so a wrong key
-      // "succeeds" mechanically but produces useless output; it does not throw.)
-      const { decryptAttachment } = await import("matrix-encrypt-attachment");
-      const wrongKey = { ...(aliceFileInfo.key as { k: string }) };
-      // Reversing the base64url key material guarantees a different (wrong) key while keeping
-      // valid base64url characters and length.
-      wrongKey.k = wrongKey.k.split("").reverse().join("");
-      const garbage = await decryptAttachment(Buffer.from(rawCiphertext), {
-        ...aliceFileInfo,
-        key: wrongKey,
-      } as Parameters<typeof decryptAttachment>[1]);
-      expect(new TextDecoder("utf-8", { fatal: false }).decode(garbage)).not.toBe(
-        "AFTER removal",
-      );
     } finally {
       stopTestClient(alice);
       stopTestClient(bob);

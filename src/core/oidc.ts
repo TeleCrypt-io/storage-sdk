@@ -30,7 +30,7 @@ import {
   cancelResponseBody,
   raceWithAbort,
   readResponseBody,
-  ResponseBodyReadError,
+  ResponseBodyReadError, partialResponseBody,
 } from "./http.js";
 import {
   validateCanonicalMatrixUserId,
@@ -316,7 +316,7 @@ async function readResponseText(
     return { text: new TextDecoder().decode(body.bytes) };
   } catch (error) {
     if (!(error instanceof ResponseBodyReadError)) throw error;
-    const partial = sanitizeDiagnosticText(new TextDecoder().decode(error.bytes));
+    const partial = sanitizeDiagnosticText(new TextDecoder().decode(partialResponseBody(error)));
     throw new StorageError(
       `${operation} response body could not be read${partial === "" ? "" : `: ${partial}`}`,
       {
@@ -1699,4 +1699,13 @@ export function buildTokenRefreshFunction(
     ensureOidcNotCancelled(signal, "token refresh");
     return tokens;
   };
+}
+
+/** Apply a rotated token pair without resurrecting an omitted refresh token. */
+export function applyRefreshedTokens<T extends { accessToken: string; refreshToken?: string }>(
+  current: T, tokens: { accessToken: string; refreshToken?: string },
+): T {
+  requireOpaqueString(tokens.accessToken, "access token");
+  if (tokens.refreshToken !== undefined) requireOpaqueString(tokens.refreshToken, "refresh token");
+  return { ...current, accessToken: tokens.accessToken, refreshToken: tokens.refreshToken ?? current.refreshToken };
 }

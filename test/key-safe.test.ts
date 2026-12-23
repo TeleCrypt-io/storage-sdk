@@ -216,7 +216,8 @@ describe("mandatory Decryption Key Safe", () => {
 
   it("resumes missing backup creation under the already-created safe key", async () => {
     const f = fixture(); await f.safe.setup(); f.removeBackup();
-    await expect(f.safe.restore(f.encoded)).resolves.toMatchObject({ state: "ready" });
+    await expect(f.safe.restore(f.encoded)).rejects.toThrow("explicitly confirmSaved");
+    await expect(f.safe.confirmSaved()).resolves.toMatchObject({ state: "ready" });
     expect(f.crypto.createRecoveryKeyFromPassphrase).toHaveBeenCalledOnce();
   });
 
@@ -291,4 +292,14 @@ describe("mandatory Decryption Key Safe", () => {
     await expect(f.safe.requireReady()).rejects.toThrow("Decryption Key Safe");
   });
 
+});
+
+it("protects pending local Recovery Key setup until confirmation or deliberate abandonment", async () => {
+  const f = fixture();
+  await f.safe.setup();
+  await expect(f.safe.requireLogoutAllowed()).rejects.toThrow("permanently locks");
+  await expect(f.safe.requireLogoutAllowed({ abandonUnconfirmedRecoveryKey: true })).resolves.toBeUndefined();
+  expect(await f.safe.getStatus()).toMatchObject({ state: "confirmation-required" });
+  await f.safe.confirmSaved();
+  await expect(f.safe.requireLogoutAllowed()).resolves.toBeUndefined();
 });

@@ -110,3 +110,9 @@ export interface FolderDetails {
 }
 
 export type { KeySafeStatus, KeySafeOptions } from "../key-safe.js";
+
+export interface UploadResult extends FileInfo {
+  backupState: "pending" | "settled";
+  uploadReceipt: import("../TeleCryptIOStorage.js").UploadReceipt;
+  backupTarget: import("./keyBackup.js").BackupTarget;
+}

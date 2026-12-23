@@ -12,7 +12,7 @@ unmerged Matrix proposal.
 npm install @telecrypt-io/storage
 ```
 
-The SDK supports Node.js `24.22.1` as its exact engine version. Its release tooling requires
+The SDK supports Node.js `>=24.22.1`. Its release tooling requires
 npm `11.19.0`.
 
 ## Browser quick start
@@ -86,17 +86,31 @@ and a per-file key distributed through the room's Megolm session). The server st
 media and Matrix events, but encryption does not hide all room, event, or other metadata from the
 server or users who can read the room.
 
-If an upload is rejected after media was accepted, the SDK removes that media and any acknowledged
-attachment. A transport failure leaves accepted work intact. An upload `MutationPartialError`
-retains `treeId` and `completedIds` in the order `[mediaId, attachmentEventId?]`. Keep those IDs;
-do not repeat the upload blindly. To discard the partial upload, call
-`core.cleanupFileUpload(storage, error.treeId, error.completedIds[0], error.completedIds[1])`.
-Retry cleanup with the same IDs if it fails. A known attachment ID can also be passed to ordinary
-`core.deleteFile` even when its listing was never committed. An initial media response lost before
-the server returns any identifier still has an unknown outcome and cannot provide cleanup IDs.
-Upload cancellation stops before the next write and waits for the current request's bounded
-settlement so returned media/event IDs are retained. Keep observing the upload promise after
-cancelling a UI wait or closing a view; persist any partial receipt for the originating account.
+Uploads return `UploadResult`, including a named `uploadReceipt`, exact `backupTarget`, and `backupState`
+(`pending` until shared settlement marks it `settled`). Upload errors also expose `backupState`
+(`pending`, `settled`, or `not-required` when no attachment was acknowledged).
+The receipt retains `treeId`, `mediaId` (the MXC URI), `fileId` (attachment event),
+`metadataEventId` (encrypted metadata event), and `listingEventId` (published index event)
+as each becomes acknowledged. Persist receipt callbacks durably before subsequent writes.
+A receipt is not cleared at publication: release it after an acknowledged listing's exact
+backup settles, or successful explicit cleanup. Attachment backup alone does not release an
+incomplete upload receipt.
+
+`UploadPartialError` always uses operation `file upload` and preserves the same named receipt.
+Its `outcome` distinguishes `incomplete` (media accepted, attachment/listing incomplete),
+`committed-unobserved` (listing published, local observation failed), and `pending-backup`
+(committed upload whose exact backup has not settled). Do not repeat acknowledged uploads.
+Use `backedUpMutation` for mutation/backup acknowledgement and `settleBackupTargets` to retry
+persisted exact targets without repeating mutations. An explicit metadata event target can
+verify an attachment's backup even when no listing was ever published.
+
+For an incomplete upload, reconcile or deliberately discard it with
+`core.cleanupFileUpload(storage, receipt.treeId, receipt.mediaId, receipt.fileId)`.
+Retry cleanup using the same receipt. Definitively rejected publication is compensated when
+possible; failed cleanup retains the receipt. An initial media response lost before any URI
+is acknowledged remains an unknown outcome. Cancellation waits for acknowledged in-flight work.
+Upload publication and empty-tree deletion use the same per-client mutation queue; this does
+not serialize mutations from other devices.
 
 The Decryption Key Safe is mandatory before the public core storage operations. Inspect
 `storage.keySafe.getStatus(signal?)`. For `setup-required`, call `setup(signal?)`, offer the returned
@@ -105,6 +119,10 @@ make files permanently unreadable, and require an explicit saved-key acknowledge
 `confirmSaved(signal?)`. `confirmation-required` returns the same pending key after interruption.
 For `restore-required`, call `restore(recoveryKey, signal?)` with the existing key; this restores
 room keys and signs the current login using the existing account keys. Normal use requires `ready`.
+Use `isKeySafeReady(status)` for the shared readiness predicate. Restore cannot confirm pending
+local setup: call `confirmSaved` explicitly. Call `keySafe.requireLogoutAllowed()` before destroying
+local state; deliberate abandonment requires `abandonUnconfirmedRecoveryKey: true` and a clear
+warning that access to the created Safe is permanently lost.
 Setup and restore never replace an existing safe or account signing identity. Resetting the account
 password cannot recover encrypted files.
 
@@ -160,6 +178,9 @@ restoration, the room key may not have been delivered to that device; membership
 New folders inherit the parent's joined and invited readers; browsing accepts their folder
 invitations. If reader access fails after folder creation, the partial-completion error retains
 the created folder ID. Retry sharing the parent vault to complete access to that folder.
+Recursive sharing and revocation follow only reciprocal active parent/child links in encrypted
+Storage rooms and never accept invitations on the actor's behalf. Both retain acknowledged room
+IDs on cancellation.
 Unsharing bans the person from the selected folder and its descendants until an explicit share
 unbans and invites them. Previously delivered keys remain usable. Inheritance checks for a child
 ban before sharing or changing its role; Matrix does not make the membership check and a separate
@@ -189,12 +210,17 @@ Without its media URI, `deleteFile` reports unverified physical cleanup. The own
 can retain the URI before redaction and supply it as `DeleteFileOptions.mediaUri`
 to retry physical cleanup; the authenticated endpoint still enforces ownership.
 
+Ordinary local media IDs contain exactly 24 ASCII letters; malformed/unsupported identifiers
+are errors, while a server-confirmed missing ordinary media object is an idempotent success.
+If physical deletion succeeds but attachment redaction fails, the partial error preserves the
+media URI; retain it with the original file ID for retry.
+
 Normal deletion and `cleanupFileUpload(treeId, mediaId, fileId?)` share the same owner-only media
 helper and ordinary Matrix user credential. No controller credential is sent by clients.
 TeleCrypt's policy module supplies this deletion contract; stock Synapse alone does not.
 Delete files before folders or vaults, which must be empty.
 
-The disposable functional fixture uses pinned stock Synapse and the published policy wheel.
+The disposable functional fixture uses pinned stock Synapse and the standalone TeleCrypt Synapse policy module.
 MAS provisions accounts with Synapse's native paid user type. Media upload, synchronous physical
 deletion, attachment redaction and cancelled-upload recovery run against those real services.
 

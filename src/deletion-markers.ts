@@ -23,7 +23,3 @@ export function markTreeDeleted(client: MatrixClient, roomId: string): void {
 export function isTreeDeleted(client: MatrixClient, roomId: string): boolean {
   return markersFor(client).trees.has(roomId);
 }
-
-export function getDeletedTreeIds(client: MatrixClient): ReadonlySet<string> {
-  return markersFor(client).trees;
-}

@@ -162,3 +162,13 @@ describe("native key backup settlement", () => {
     await expect(second.storage.waitForKeyBackup(treeId, undefined, { signal: controller.signal })).rejects.toThrow("operation cancelled");
   });
 });
+
+it("settles an attachment's explicit target without looking up any listing", async () => {
+  const { storage, event } = fixture();
+  vi.spyOn(storage, "getOriginalFileEventState").mockResolvedValue({ ownerUserId: owner, redacted: false, canRedact: true });
+  vi.spyOn(storage, "getOriginalFileEvent").mockResolvedValue(event as never);
+  vi.spyOn(event, "getId").mockReturnValue(fileId);
+  const listing = vi.spyOn(storage, "getFileMetadataEventId").mockRejectedValue(new Error("listing was never published"));
+  await expect(storage.waitForKeyBackup(treeId, fileId, { metadataEventId: fileId })).resolves.toBe("backed_up");
+  expect(listing).not.toHaveBeenCalled();
+});

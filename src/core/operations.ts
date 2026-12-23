@@ -13,6 +13,7 @@
 import {
   FileBranch,
   type UploadReceiptWriter,
+  type UploadReceipt,
   readFileEventMetadata,
   TeleCryptIOStorage,
   TreeSpace,
@@ -30,6 +31,7 @@ import { deleteOwnedMedia, redactFile } from "../media.js";
 import { validateMatrixEventId } from "./constants.js";
 import {
   FileTooLargeError,
+  UploadPartialError,
   MutationPartialError,
   MutationOutcomeUnknownError,
   NonEmptyTreeError,
@@ -49,7 +51,6 @@ import type {
   FolderDetails,
   FolderInfo,
   FileDetails,
-  FileInfo,
   VaultDetails,
   VaultInfo,
   DeleteResult,
@@ -62,6 +63,7 @@ import type {
   TreeActionCapabilities,
   TreeRole,
   UnshareResult,
+  UploadResult,
 } from "./types.js";
 
 export interface OperationOptions {
@@ -339,6 +341,7 @@ async function refreshDeletionRooms(
   if (parentEvents === null) throw new StorageError("could not enumerate storage parent safely");
   const parentIds = new Set<string>();
   for (const event of parentEvents) {
+    if (!isActiveRelationEvent(event)) continue;
     const parentId = relationStateKey(event);
     if (!parentId) throw new StorageError("could not enumerate storage parent safely");
     if (parentId !== rootId) parentIds.add(parentId);
@@ -370,8 +373,9 @@ async function refreshTreeSpaces(
     if (!refreshedSpace || refreshedSpace.id !== space.id) {
       throw new StorageError("storage space lookup failed");
     }
+    if (!isStorageTreeRoom(storage.getClient().getRoom(space.id))) throw new StorageError("storage room encryption is unavailable or unsupported");
     spaces.push(refreshedSpace);
-    pending.push(...await activeTreeDirectories(storage, refreshedSpace, signal));
+    pending.push(...await activeTreeDirectories(storage, refreshedSpace, signal, true));
   }
   return spaces;
 }
@@ -409,7 +413,8 @@ function isActiveRelationEvent(event: RelationEvent): boolean {
     typeof content === "object" &&
     content !== null &&
     !Array.isArray(content) &&
-    Object.keys(content).length > 0
+    !event.isRedacted?.() && Array.isArray((content as { via?: unknown }).via) &&
+    ((content as { via: unknown[] }).via).length > 0
   );
 }
 
@@ -417,6 +422,7 @@ async function activeTreeDirectories(
   storage: TeleCryptIOStorage,
   tree: TreeSpace,
   signal?: AbortSignal,
+  accessChange = false,
 ): Promise<TreeSpace[]> {
   const client = storage.getClient();
   const childEvents = readRelationEvents(client, tree.id, EventType.SpaceChild);
@@ -435,19 +441,25 @@ async function activeTreeDirectories(
       // MSC3089 TreeSpace projection includes that child. Resolve the exact
       // room named by the active relation instead of treating that brief
       // projection lag as corrupt folder state.
-      let joined = false;
-      return await waitForCondition(
-        async () => {
+      // Recursive access changes never accept invitations on the actor's behalf.
+      if (!accessChange) {
+        let joined = false;
+        return await waitForCondition(async () => {
           const directory = storage.getTree(childId);
           if (directory?.id === childId) return directory;
-          if (!joined && client.getRoom(childId)?.getMyMembership() === "invite") {
+          if (!joined && client.getRoom(childId)?.getMyMembership?.() === "invite") {
             await joinTreeRoom(storage, childId, signal ?? new AbortController().signal);
             joined = true;
           }
           return null;
-        },
-        { timeoutMs: 15000, signal },
-      );
+        }, { timeoutMs: 15000, signal });
+      }
+      if (client.getRoom(childId)?.getMyMembership?.() === "invite") return null;
+      await storage.refreshRoomState(childId, { signal });
+      const parents = readRelationEvents(client, childId, EventType.SpaceParent, tree.id);
+      if (!parents?.some((event) => relationStateKey(event, tree.id) === tree.id && isActiveRelationEvent(event))) return null;
+      if (!isStorageTreeRoom(client.getRoom(childId))) return null;
+      return await waitForCondition(() => storage.getTree(childId) ?? null, { timeoutMs: 15000, signal });
     } catch (error) {
       if (signal?.aborted) throw new StorageError("operation cancelled");
       if (error instanceof ConditionTimeoutError) {
@@ -653,6 +665,7 @@ export async function createVault(
     try {
       tree = await withRateLimitRetry(() => storage.createTree(name, signal), signal);
     } catch (error) {
+      if (error instanceof MatrixError && error.errcode === "M_FORBIDDEN") throw error;
       if (requiresMutationReconciliation(error)) {
         throw error;
       }
@@ -978,6 +991,7 @@ export async function shareVault(
         for (const space of spaces) {
           ensureOperationActive(operation.signal);
           await storage.refreshRoomState(space.id, { signal: operation.signal });
+          if (!isStorageTreeRoom(client.getRoom(space.id))) throw new StorageError("storage room encryption is unavailable or unsupported");
           await storage.prepareTreePermissionsForAccessChange(space.id, { signal: operation.signal });
           const members = await withRateLimitRetry(
             () => storage.listMembers(space, { signal: operation.signal }),
@@ -989,7 +1003,7 @@ export async function shareVault(
           });
           if (membership === "ban") {
             await withRateLimitRetry(
-              () => withMatrixMutationAbort(() => client.unban(space.id, userId), operation.signal),
+              () => client.unban(space.id, userId),
               operation.signal,
             );
             completedRoomIds.add(space.id);
@@ -1000,7 +1014,7 @@ export async function shareVault(
             // path. Updating a joined member's role does not reinvite them.
             const verifyHistorySharing = await prepareReaderHistorySharing(client, userId);
             await withRateLimitRetry(
-              () => withMatrixMutationAbort(() => space.invite(userId, false), operation.signal),
+              () => space.invite(userId, false),
               operation.signal,
             );
             completedRoomIds.add(space.id);
@@ -1017,7 +1031,7 @@ export async function shareVault(
           }
           if (memberRole !== role) {
             await withRateLimitRetry(
-              () => withMatrixMutationAbort(() => space.setPermissions(userId, role), operation.signal),
+              () => space.setPermissions(userId, role),
               operation.signal,
             );
             completedRoomIds.add(space.id);
@@ -1058,7 +1072,13 @@ export async function shareVault(
         throw new StorageError("share failed", { cause: error });
       }
     }, operation.signal);
-    return await raceOperationDeadline(operation, pending, "mutation");
+    try { return await raceOperationDeadline(operation, pending, "settled-mutation"); }
+    catch (error) {
+      if (error instanceof MutationOutcomeUnknownError && completedRoomIds.size) {
+        throw new MutationPartialError("share", [...completedRoomIds], "cancellation interrupted the remaining room changes", { cause: error });
+      }
+      throw error;
+    }
   } finally {
     operation.close();
   }
@@ -1084,6 +1104,8 @@ export async function unshareVault(
         }
         const revokeFromSpace = async (space: TreeSpace): Promise<void> => {
           ensureOperationActive(operation.signal);
+          await storage.refreshRoomState(space.id, { signal: operation.signal });
+          if (!isStorageTreeRoom(storage.getClient().getRoom(space.id))) throw new StorageError("storage room encryption is unavailable or unsupported");
           let membership: string | null;
           try {
             membership = await storage.getRoomMembership(space.id, userId, {
@@ -1131,7 +1153,7 @@ export async function unshareVault(
           await storage.refreshRoomState(space.id, { signal: operation.signal });
           const refreshed = storage.getTree(space.id);
           if (!refreshed) throw new StorageError("storage space lookup failed");
-          pendingSpaces.push(...await activeTreeDirectories(storage, refreshed, operation.signal));
+          pendingSpaces.push(...await activeTreeDirectories(storage, refreshed, operation.signal, true));
         }
       } catch (error) {
         if (error instanceof MutationOutcomeUnknownError) throw error;
@@ -1156,7 +1178,7 @@ export async function unshareVault(
       return { vaultId, userId, removed: true };
     }, operation.signal);
     try {
-      return await raceOperationDeadline(operation, pending, "mutation");
+      return await raceOperationDeadline(operation, pending, "settled-mutation");
     } catch (error) {
       if (error instanceof MutationOutcomeUnknownError && completedRoomIds.size > 0) {
         throw new MutationPartialError("unshare", [...completedRoomIds],
@@ -1204,8 +1226,7 @@ export async function listFiles(
       const canRename = Boolean(
         userId &&
         room.currentState.maySendEvent(EventType.RoomMessageEncrypted, userId) &&
-        room.currentState.mayClientSendStateEvent(UNSTABLE_MSC3089_BRANCH.name, client) &&
-        room.currentState.mayClientSendStateEvent(STORAGE_METADATA_EVENT_TYPE, client)
+        room.currentState.mayClientSendStateEvent(UNSTABLE_MSC3089_BRANCH.name, client)
       );
       const files = tree.listFiles();
       const result = await Promise.all(files.map(async (file) => {
@@ -1405,7 +1426,7 @@ export async function getTreeActionCapabilities(
         state.maySendEvent(EventType.RoomMessageEncrypted, userId) &&
         canWriteState(UNSTABLE_MSC3089_BRANCH.name),
       renameFile:
-        canSendEncryptedMetadata && canWriteState(UNSTABLE_MSC3089_BRANCH.name),
+        state.maySendEvent(EventType.RoomMessageEncrypted, userId) && canWriteState(UNSTABLE_MSC3089_BRANCH.name),
       createSubfolder: canWriteState(EventType.SpaceChild),
       deleteTree: mayDeleteTreeRoom(client, room),
       inviteMembers: Boolean(actor && mayInviteMember(room, client, actor.powerLevel)),
@@ -1493,6 +1514,7 @@ export async function createSubfolder(
     try {
       sub = await withRateLimitRetry(() => storage.createSubtree(tree, name, signal), signal);
     } catch (error) {
+      if (error instanceof MatrixError && error.errcode === "M_FORBIDDEN") throw error;
       if (requiresMutationReconciliation(error)) {
         throw error;
       }
@@ -1755,12 +1777,11 @@ export async function deleteFile(
           return { id: fileId, deleted: true };
         }
       } catch (readbackError) {
-        throw new StorageError("file redaction failed and its state could not be verified; retry with the original file ID", {
+        throw new MutationPartialError("delete file", [mediaId], "physical media removed; attachment redaction could not be verified. Retain the media URI and original file ID", { treeId,
           cause: new AggregateError([error, readbackError], "redaction and readback failed"),
         });
       }
-      if (error instanceof MutationOutcomeUnknownError) throw error;
-      throw new StorageError("file redaction failed; retry with the original file ID", { cause: error });
+      throw new MutationPartialError("delete file", [mediaId], "physical media removed; attachment redaction incomplete. Retain the media URI and original file ID", { cause: error, treeId });
     }
     try {
       await waitForCondition(
@@ -1789,7 +1810,7 @@ export async function uploadFile(
   bytes: Uint8Array,
   mimetype: string,
   options?: UploadFileOptions,
-): Promise<FileInfo> {
+): Promise<UploadResult> {
   const deadline = createOperationDeadline(options);
   try {
     const signal = deadline.signal;
@@ -1799,8 +1820,12 @@ export async function uploadFile(
     // mutation after cancellation. The uploader stops before another write
     // when this operation's signal aborts.
     const tree = await resolveTree(storage, treeId, signal);
+    let receipt: UploadReceipt | null = null;
     const fileId = await withRateLimitRetry(
-      () => storage.uploadFile(tree, name, toArrayBuffer(bytes), mimetype, signal, options?.onUploadReceipt),
+      () => storage.uploadFile(tree, name, toArrayBuffer(bytes), mimetype, signal, async (value) => {
+        if (value) receipt = value;
+        await options?.onUploadReceipt?.(value);
+      }),
       signal,
     ).catch((error) => {
       if (error instanceof FileTooLargeError) throw error;
@@ -1825,16 +1850,14 @@ export async function uploadFile(
         { timeoutMs: 15000, signal },
       );
     } catch (error) {
-      if (error instanceof MutationOutcomeUnknownError) throw error;
-      throw new MutationPartialError(
-        "upload file",
-        [fileId],
-        "upload completed but the file could not be observed locally",
-        { cause: error, treeId, backupTargets: [{ treeId, fileId }] },
-      );
+      if (receipt) throw new UploadPartialError("committed-unobserved", receipt, error);
+      throw new MutationOutcomeUnknownError("file upload", { cause: error });
     }
-    ensureOperationActive(signal);
-    return { id: fileId, name, mimetype, ownerUserId: storage.getClient().getUserId()! };
+    if (signal.aborted && receipt) throw new UploadPartialError("committed-unobserved", receipt, new StorageError("operation cancelled"));
+    if (!receipt) throw new MutationOutcomeUnknownError("file upload");
+    const uploadReceipt = receipt as UploadReceipt;
+    return { id: fileId, name, mimetype, ownerUserId: storage.getClient().getUserId()!, uploadReceipt, backupState: "pending",
+      backupTarget: { ...uploadReceipt, fileId, metadataEventId: fileId } };
   } finally {
     deadline.close();
   }

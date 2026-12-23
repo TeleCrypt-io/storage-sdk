@@ -10,13 +10,16 @@ export interface ResponseBody {
  * diagnostic callers; product-media callers must unwrap only the cause and
  * never expose this raw buffer in a public error.
  */
+const partialBodies = new WeakMap<ResponseBodyReadError, Uint8Array<ArrayBuffer>>();
+/** Internal diagnostic adapter; buffers never become public error properties. */
+export function partialResponseBody(error: ResponseBodyReadError): Uint8Array<ArrayBuffer> { return partialBodies.get(error) ?? new Uint8Array(); }
+
 export class ResponseBodyReadError extends Error {
-  readonly bytes: Uint8Array<ArrayBuffer>;
 
   constructor(bytes: Uint8Array<ArrayBuffer>, cause: unknown) {
     super("response body read failed", { cause });
     this.name = "ResponseBodyReadError";
-    this.bytes = bytes;
+    partialBodies.set(this, bytes);
   }
 }
 

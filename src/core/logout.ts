@@ -1,7 +1,7 @@
 import { StorageError } from "./errors.js";
-import { validateOidcEndpoint } from "./oidc.js";
+import { applyRefreshedTokens, validateOidcEndpoint } from "./oidc.js";
 import { sanitizeDiagnosticText as safeDiagnosticText, sanitizeDiagnosticError } from "./diagnostics.js";
-import { cancelResponseBody, readResponseBody, ResponseBodyReadError } from "./http.js";
+import { cancelResponseBody, readResponseBody, ResponseBodyReadError, partialResponseBody } from "./http.js";
 const isOpaqueValue = (value: unknown): value is string => typeof value === "string" && value.length > 0 && !/[\s\u0000-\u001f\u007f]/u.test(value);
 async function consumeLogoutResponse(
   response: Response,
@@ -15,7 +15,7 @@ async function consumeLogoutResponse(
     return new TextDecoder().decode(body.bytes);
   } catch (error) {
     if (!(error instanceof ResponseBodyReadError)) throw error;
-    const partialText = safeDiagnosticText(new TextDecoder().decode(error.bytes));
+    const partialText = safeDiagnosticText(new TextDecoder().decode(partialResponseBody(error)));
     throw new StorageError(`${operation} response body could not be read (HTTP ${response.status})`, {
       cause: new Error(
         `${operation} response body: ${partialText || "<empty>"}`,
@@ -91,8 +91,7 @@ function refreshedCredentials(
     throw new StorageError("persisted OIDC refresh state is incomplete");
   }
   return {
-    ...session,
-    accessToken: response.access_token,
+    ...applyRefreshedTokens(session, { accessToken: response.access_token, refreshToken: nextRefresh }),
     oidcIssuer: session.oidcIssuer,
     refreshToken: nextRefresh,
     oidcClientId: session.oidcClientId,
@@ -204,8 +203,12 @@ export async function requestServerLogout(
   };
   const operation = (async () => {
     if (revocationEndpoint !== undefined) {
-      await requestOidcRevocation(session.accessToken, "access_token");
-      if (session.refreshToken) await requestOidcRevocation(session.refreshToken, "refresh_token");
+      const results = await Promise.allSettled([
+        requestOidcRevocation(session.accessToken, "access_token"),
+        ...(session.refreshToken ? [requestOidcRevocation(session.refreshToken, "refresh_token")] : []),
+      ]);
+      const failures = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failures.length) throw new AggregateError(failures.map((r) => r.reason), "token revocation incomplete; retain credentials and retry logout");
       return;
     }
     let credentials: LogoutCredentials = session;

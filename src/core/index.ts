@@ -13,3 +13,5 @@ export type { UploadReceipt, UploadReceiptWriter } from "../TeleCryptIOStorage.j
 export * from "./keyBackup.js";
 export { formatDiagnosticError, sanitizeDiagnosticError } from "./diagnostics.js";
 export * from "./logout.js";
+
+export { isKeySafeReady } from "../key-safe.js";

@@ -5,7 +5,7 @@ import { MutationPartialError } from "../src/core/errors.js";
 import { uploadFile } from "../src/core/operations.js";
 
 const treeId = "!upload:example.test";
-const mediaId = "mxc://example.test/media";
+const mediaId = "mxc://example.test/mediaxxxxxxxxxxxxxxxxxxx";
 const fileId = "$attachment";
 const owner = "@owner:example.test";
 
@@ -85,7 +85,7 @@ describe("partial upload recovery", () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     const assertion = expect(pending).rejects.toMatchObject({
-      name: "MutationPartialError", operation: "file upload", completedIds: [mediaId], treeId,
+      name: "UploadPartialError", operation: "file upload", completedIds: [mediaId], treeId,
     });
     deferred.resolve({ content_uri: mediaId });
     await assertion;
@@ -93,7 +93,7 @@ describe("partial upload recovery", () => {
     expect(f.client.sendStateEvent).not.toHaveBeenCalled();
     await f.storage.cleanupFileUpload(treeId, mediaId);
     expect(f.client.http.authedRequest).toHaveBeenCalledExactlyOnceWith(
-      "DELETE", "/media/media", undefined, undefined,
+      "DELETE", "/media/mediaxxxxxxxxxxxxxxxxxxx", undefined, undefined,
       expect.objectContaining({ prefix: "/_matrix/client/unstable/io.telecrypt" }),
     );
     expect(f.state().mediaExists).toBe(false);
@@ -112,7 +112,8 @@ describe("partial upload recovery", () => {
     await Promise.resolve();
     expect(settled).toBe(false);
     const assertion = expect(pending).rejects.toMatchObject({
-      name: "MutationPartialError", operation: "file upload", completedIds: [mediaId, fileId], treeId,
+      name: "UploadPartialError", operation: "file upload", completedIds: outcome === "accepted" ? [mediaId, fileId, "$listing"] : [mediaId, fileId], treeId,
+      outcome: outcome === "accepted" ? "committed-unobserved" : "incomplete",
     });
     if (outcome === "accepted") deferred.resolve({ event_id: "$listing" });
     else deferred.reject(new Error("response lost"));
@@ -126,7 +127,7 @@ describe("partial upload recovery", () => {
     f.client.sendMessage.mockReturnValue(deferred.promise);
     const pending = uploadFile(f.storage, treeId, "file.txt", new Uint8Array([1]), "text/plain", { timeoutMs: 20 });
     const assertion = expect(pending).rejects.toMatchObject({
-      name: "MutationPartialError", completedIds: [mediaId, fileId], treeId,
+      name: "UploadPartialError", completedIds: [mediaId, fileId], treeId,
     });
     await vi.waitFor(() => expect(f.client.sendMessage).toHaveBeenCalledTimes(1));
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -160,7 +161,7 @@ describe("partial upload recovery", () => {
     f.client.sendStateEvent.mockRejectedValue(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
     f.client.http.authedRequest.mockRejectedValueOnce(new Error("deletion unavailable"));
     await expect(uploadFile(f.storage, treeId, "file.txt", new Uint8Array([1]), "text/plain")).rejects.toMatchObject({
-      name: "MutationPartialError", operation: "file upload", completedIds: [mediaId, fileId], treeId,
+      name: "UploadPartialError", operation: "file upload", completedIds: [mediaId, fileId], treeId,
     });
     expect(f.state()).toMatchObject({ mediaExists: true, attachmentRedacted: false });
     await f.storage.cleanupFileUpload(treeId, mediaId, fileId);
@@ -175,7 +176,7 @@ describe("partial upload recovery", () => {
     const f = fixture();
     f.client.sendStateEvent.mockImplementation(async () => { f.list(); throw new Error("response lost"); });
     await expect(f.upload()).rejects.toMatchObject({
-      name: "MutationPartialError", completedIds: [mediaId, fileId], treeId,
+      name: "UploadPartialError", completedIds: [mediaId, fileId], treeId,
     });
     expect(f.state()).toMatchObject({ mediaExists: true, attachmentRedacted: false, listed: true });
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
@@ -199,7 +200,7 @@ describe("partial upload recovery", () => {
     const f = fixture();
     f.client.sendMessage.mockRejectedValue(new Error("response lost"));
     await expect(f.upload()).rejects.toMatchObject({
-      name: "MutationPartialError", completedIds: [mediaId], treeId,
+      name: "UploadPartialError", completedIds: [mediaId], treeId,
     });
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
     await f.storage.cleanupFileUpload(treeId, mediaId);
@@ -225,7 +226,7 @@ describe("partial upload recovery", () => {
     const f = fixture();
     f.client.http.authedRequest.mockRejectedValueOnce(new MatrixError({ errcode: "M_FORBIDDEN" }, 403));
     await expect(f.storage.cleanupFileUpload(treeId, mediaId)).rejects.toMatchObject({ httpStatus: 403 });
-    await expect(f.storage.cleanupFileUpload(treeId, "mxc://other.test/media")).rejects.toThrow("remote media");
+    await expect(f.storage.cleanupFileUpload(treeId, "mxc://other.test/mediaxxxxxxxxxxxxxxxxxxx")).rejects.toThrow("remote media");
     await f.storage.cleanupFileUpload(treeId, mediaId);
     expect(f.client.http.authedRequest).toHaveBeenCalledTimes(2);
   });
@@ -239,7 +240,7 @@ describe("partial upload recovery", () => {
 
   it("rejects mismatched recovery IDs before deleting any media", async () => {
     const f = fixture();
-    await expect(f.storage.cleanupFileUpload(treeId, "mxc://example.test/unrelated", fileId)).rejects.toThrow(
+    await expect(f.storage.cleanupFileUpload(treeId, "mxc://example.test/unrelatedxxxxxxxxxxxxxxx", fileId)).rejects.toThrow(
       "partial upload attachment does not match",
     );
     expect(f.client.http.authedRequest).not.toHaveBeenCalled();
@@ -256,9 +257,55 @@ it("persists media acknowledgement before sending the attachment and updates it 
   return { event_id: fileId };
  });
  f.client.sendStateEvent.mockImplementationOnce(async () => {
-  expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId }]);
+  expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId, metadataEventId: fileId }]);
   return { event_id: "$listing" };
  });
  await f.storage.uploadFile(f.storage.getTree(treeId)!, "file.txt", new Uint8Array([1]).buffer, "text/plain", undefined, persist);
- expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId }, null]);
+ expect(receipts).toEqual([{ treeId, mediaId }, { treeId, mediaId, fileId, metadataEventId: fileId }, { treeId, mediaId, fileId, metadataEventId: fileId, listingEventId: "$listing" }]);
+});
+
+it("serializes upload publication with another tree mutation", async () => {
+  const { withTreeMutation } = await import("../src/TeleCryptIOStorage.js");
+  const f = fixture();
+  const gate = Promise.withResolvers<{ content_uri: string }>();
+  f.client.uploadContent.mockReturnValueOnce(gate.promise);
+  const upload = f.upload();
+  await vi.waitFor(() => expect(f.client.uploadContent).toHaveBeenCalled());
+  const deleteEmpty = vi.fn(async () => undefined);
+  const deletion = withTreeMutation(f.client as never, deleteEmpty);
+  await Promise.resolve();
+  expect(deleteEmpty).not.toHaveBeenCalled();
+  gate.resolve({ content_uri: mediaId });
+  await upload; await deletion;
+  expect(deleteEmpty).toHaveBeenCalledOnce();
+});
+
+it("revalidates encryption after the final refresh and retains accepted media for cleanup", async () => {
+  const f = fixture();
+  const room = f.client.getRoom();
+  const state = room.currentState.getStateEvents;
+  vi.spyOn(f.client, "getRoom").mockImplementation(() => room);
+  vi.spyOn(f.storage, "refreshRoomState").mockImplementation(async () => {
+    if (f.client.uploadContent.mock.calls.length) room.currentState.getStateEvents = ((type: string, key: string) => type === EventType.RoomEncryption ? null : state(type, key)) as never;
+  });
+  await expect(f.upload()).rejects.toMatchObject({ outcome: "incomplete", uploadReceipt: { treeId, mediaId } });
+  expect(f.client.sendMessage).not.toHaveBeenCalled();
+  await f.storage.cleanupFileUpload(treeId, mediaId);
+  expect(f.state().mediaExists).toBe(false);
+});
+
+it("retains the listing acknowledgement when durable receipt update fails", async () => {
+  const f = fixture();
+  await expect(f.storage.uploadFile(f.storage.getTree(treeId)!, "file.txt", new Uint8Array([1]).buffer, "text/plain", undefined,
+    async (receipt) => { if (receipt?.listingEventId) throw new Error("local persistence full"); },
+  )).rejects.toMatchObject({ outcome: "committed-unobserved", uploadReceipt: { treeId, mediaId, fileId, metadataEventId: fileId, listingEventId: "$listing" } });
+  expect(f.client.http.authedRequest).not.toHaveBeenCalled();
+});
+
+it("rejects unsupported ordinary media IDs before treating absence as success", async () => {
+  const f = fixture();
+  for (const id of ["short", "2026-12-23-preview", "Opaque_%2F-AbC"]) {
+    await expect(f.storage.cleanupFileUpload(treeId, `mxc://example.test/${id}`)).rejects.toThrow("invalid media identifier");
+  }
+  expect(f.client.http.authedRequest).not.toHaveBeenCalled();
 });
