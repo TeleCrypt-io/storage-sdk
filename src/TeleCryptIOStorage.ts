@@ -806,25 +806,44 @@ export class TeleCryptIOStorage {
         `/_matrix/media/v3/upload/${encodeURIComponent(mxcMatch[1])}/${encodeURIComponent(mxcMatch[2])}`,
         this.client.getHomeserverUrl(),
       );
-      const token = this.client.getAccessToken();
+      let token = this.client.getAccessToken();
       validateMatrixToken(token);
       let putRes: Response;
-      try {
-        putRes = await fetch(uploadUrl, {
-          method: "PUT",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/octet-stream",
-          },
-          body: new Uint8Array(encrypted.data),
-          redirect: "manual",
-          signal: s,
-        });
-      } catch (error) {
-        throw new UploadPartialError("incomplete", receipt, error);
-      }
-      if (!putRes.ok) {
+      let retriedAuth = false;
+      while (true) {
+        try {
+          putRes = await fetch(uploadUrl, {
+            method: "PUT",
+            headers: {
+              Authorization: `Bearer ${token}`,
+              "Content-Type": "application/octet-stream",
+            },
+            body: new Uint8Array(encrypted.data),
+            redirect: "manual",
+            signal: s,
+          });
+        } catch (error) {
+          throw new UploadPartialError("incomplete", receipt, error);
+        }
+        if (putRes.ok) break;
         const errBody = await putRes.text().catch(() => "");
+        if (putRes.status === 401 && !retriedAuth) {
+          let expired = false;
+          try {
+            const parsed = JSON.parse(errBody) as { errcode?: unknown };
+            expired = parsed?.errcode === "M_UNKNOWN_TOKEN";
+          } catch {
+            expired = false;
+          }
+          if (expired) {
+            retriedAuth = true;
+            await this.client.whoami();
+            if (s?.aborted) throw new StorageError("operation cancelled");
+            token = this.client.getAccessToken();
+            validateMatrixToken(token);
+            continue;
+          }
+        }
         if (putRes.status >= 400 && putRes.status < 500) {
           await deleteOwnedMedia(this.client, mediaUri).catch(() => undefined);
           await onReceipt?.(null);

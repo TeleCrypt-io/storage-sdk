@@ -81,21 +81,6 @@ export class RoomCreationAmbiguousError extends StorageError {
   }
 }
 
-/** A newly-created room could not be fully rolled back. */
-export class RoomCleanupIncompleteError extends StorageError {
-  readonly code = "ROOM_CLEANUP_INCOMPLETE" as const;
-  readonly roomId: string;
-
-  constructor(roomId: string, cause?: unknown) {
-    super(
-      "created room cleanup is incomplete; retry cleanup for the created room",
-      cause === undefined ? undefined : { cause },
-    );
-    this.name = "RoomCleanupIncompleteError";
-    this.roomId = roomId;
-  }
-}
-
 /** The SDK's single product file-size limit was exceeded. */
 export class FileTooLargeError extends StorageError {
   readonly code = "FILE_TOO_LARGE" as const;

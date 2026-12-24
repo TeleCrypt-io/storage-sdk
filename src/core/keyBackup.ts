@@ -1,7 +1,7 @@
 import type { TeleCryptIOStorage } from "../TeleCryptIOStorage.js";
 import { MutationPartialError, UploadPartialError, StorageError } from "./errors.js";
 
-export interface BackupTarget { treeId: string; fileId?: string; metadataEventId?: string; mediaId?: string; listingEventId?: string }
+export interface BackupTarget { treeId: string; fileId?: string; metadataEventId?: string; mediaId?: string }
 export const backupTargetKey = (target: BackupTarget): string => JSON.stringify([target.treeId, target.fileId, target.metadataEventId]);
 
 /** Shared exact-event settlement; clients own durable storage and presentation. */

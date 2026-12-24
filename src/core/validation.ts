@@ -82,9 +82,6 @@ export function isStorageVaultRoom(room: StorageRoomLike | null | undefined): bo
   return false;
 }
 
-/** Alias retained for readability across callers checking encrypted vault room markers. */
-export const isStorageTreeRoom = isStorageVaultRoom;
-
 export function hasStorageVaultMarkersRoom(room: StorageRoomLike | null | undefined): boolean {
   if (!room) return false;
   const purpose = readStateContent(room, VAULT_PURPOSE_TYPE, VAULT_PURPOSE_KEY);

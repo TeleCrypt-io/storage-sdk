@@ -3,8 +3,6 @@ import {
   buildTokenRefreshFunction,
   discoverOidcIssuer,
   registerClient,
-  startDeviceCodeLogin,
-  waitForDeviceCodeLogin,
   whoAmI,
   type OidcClientConfig,
 } from "../src/core/oidc.js";
@@ -594,29 +592,6 @@ describe("Matrix 42 OAuth migration", () => {
     });
   });
 
-  it("starts CLI device login at the separately advertised device endpoint", async () => {
-    const advertised: OidcClientConfig = {
-      ...OAUTH_METADATA,
-      issuer: "https://auth.example.test/issuer",
-      device_authorization_endpoint: "https://auth.example.test/device",
-      token_endpoint: "https://auth.example.test/token",
-    };
-    const fetchMock = vi.fn().mockResolvedValue(response({
-      device_code: "device-code",
-      user_code: "ABCD",
-      verification_uri: "https://auth.example.test/device",
-      expires_in: 300,
-      interval: 5,
-    }));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await startDeviceCodeLogin(advertised, "client-id", "DEVICE123");
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://auth.example.test/device",
-      expect.objectContaining({ redirect: "manual" }),
-    );
-  });
-
   it("appends discovery to a homeserver path without replacing that path", async () => {
     const fetchMock = vi.fn().mockResolvedValue(response(OAUTH_METADATA));
     vi.stubGlobal("fetch", fetchMock);
@@ -740,227 +715,6 @@ describe("Matrix 42 OAuth migration", () => {
     expect(message).not.toContain(secret);
     expect((caught as Error).cause).toMatchObject({ name: "OidcResponseError", status: 400 });
     expect(((caught as Error).cause as Error).message).not.toContain(secret);
-  });
-
-  it("rejects invalid client and device IDs before a request", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(startDeviceCodeLogin(OAUTH_METADATA, "client id", "DEVICE123")).rejects.toThrow(
-      "invalid client ID",
-    );
-    await expect(startDeviceCodeLogin(OAUTH_METADATA, "client-id", "DEVICE 123")).rejects.toThrow(
-      "invalid device ID",
-    );
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("aborts a device authorization request that exceeds its deadline", async () => {
-    vi.useFakeTimers();
-    try {
-      const fetchMock = vi.fn((_url: string, options: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          options.signal?.addEventListener("abort", () => reject(new Error("aborted")), {
-            once: true,
-          });
-        }),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-      const pending = startDeviceCodeLogin(OAUTH_METADATA, "client-id", "DEVICE123");
-      const assertion = expect(pending).rejects.toThrow("OIDC device authorization timed out");
-      await vi.advanceTimersByTimeAsync(30_000);
-      await assertion;
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it.each(["headers", "body"])("hands a late cancelled device grant to its caller at the %s boundary", async (boundary) => {
-    const controller = new AbortController();
-    let deliver!: () => void;
-    const issued = { access_token: "issued-access", refresh_token: "issued-refresh", token_type: "Bearer",
-      scope: "urn:matrix:client:api:* urn:matrix:client:device:DEVICE123" };
-    const late = boundary === "headers"
-      ? new Promise<Response>((resolve) => { deliver = () => resolve(response(issued)); })
-      : Promise.resolve(new Response(new ReadableStream({ start(stream) {
-        deliver = () => { stream.enqueue(new TextEncoder().encode(JSON.stringify(issued))); stream.close(); };
-      } })));
-    vi.stubGlobal("fetch", vi.fn(() => late));
-    const pending = waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
-      device_code: "device-code", user_code: "ABCD", verification_uri: "https://auth.example.test/device",
-      expires_in: 60, interval: 1,
-    }, controller.signal, "DEVICE123");
-    controller.abort();
-    deliver();
-    await expect(pending).resolves.toMatchObject(issued);
-  });
-
-  it("classifies a provider device polling error", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        response({ error: "invalid_grant" }, 400),
-      ),
-    );
-
-    let caught: Error;
-    try {
-      await waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 1,
-        interval: 1,
-      }, undefined, "DEVICE123");
-      throw new Error("expected device polling to reject");
-    } catch (error) {
-      caught = error as Error;
-    }
-    expect(caught).toMatchObject({
-      message: "OIDC device authorization returned an unknown provider error",
-      cause: expect.objectContaining({ name: "OidcResponseError", status: 400 }),
-    });
-  });
-
-  it("rejects a device token granted for a different device", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(response({
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 60,
-        interval: 1,
-      }))
-      .mockResolvedValueOnce(response({
-        access_token: "access",
-        token_type: "Bearer",
-        scope: "urn:matrix:client:api:* urn:matrix:client:device:OTHER",
-      }));
-    vi.stubGlobal("fetch", fetchMock);
-    const session = await startDeviceCodeLogin(OAUTH_METADATA, "client-id", "DEVICE123");
-    await expect(waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", session)).rejects.toThrow(
-      "unexpected granted scope",
-    );
-  });
-
-  it("accepts the current MSC2967 scope for a device token", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(response({
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 60,
-        interval: 1,
-      }))
-      .mockResolvedValueOnce(response({
-        access_token: "access",
-        token_type: "Bearer",
-        scope:
-          "openid urn:matrix:org.matrix.msc2967.client:api:* " +
-          "urn:matrix:org.matrix.msc2967.client:device:DEVICE123",
-      }));
-    vi.stubGlobal("fetch", fetchMock);
-    const session = await startDeviceCodeLogin(OAUTH_METADATA, "client-id", "DEVICE123");
-    await expect(waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", session)).resolves.toMatchObject({
-      access_token: "access",
-      scope: expect.stringContaining("urn:matrix:org.matrix.msc2967.client:device:DEVICE123"),
-    });
-  });
-
-  it("rejects a reconstructed device session without an expected device binding", async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 60,
-      }),
-    ).rejects.toThrow("requires an expected device ID");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("fails closed on an unknown device authorization error", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(response({ error: "provider_added_error" }, 400));
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 60,
-        interval: 300,
-      },
-      undefined,
-      "DEVICE123",
-      ),
-    ).rejects.toMatchObject({
-      message: "OIDC device authorization returned an unknown provider error",
-      cause: expect.objectContaining({ name: "OidcResponseError", status: 400 }),
-    });
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("supports cancelling device polling during its delay", async () => {
-    vi.useFakeTimers();
-    try {
-      const controller = new AbortController();
-      const fetchMock = vi.fn().mockResolvedValue(
-        response({ error: "authorization_pending" }, 400),
-      );
-      vi.stubGlobal("fetch", fetchMock);
-      const pending = waitForDeviceCodeLogin(
-        OAUTH_METADATA,
-        "client-id",
-        {
-          device_code: "device-code",
-          user_code: "ABCD",
-          verification_uri: "https://auth.example.test/device",
-          expires_in: 60,
-          interval: 30,
-        },
-        controller.signal,
-        "DEVICE123",
-      );
-      await vi.advanceTimersByTimeAsync(0);
-      controller.abort();
-      await expect(pending).rejects.toThrow("OIDC device authorization cancelled");
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("sanitizes terminal device errors before returning them", async () => {
-    const secret = "device-refresh-secret";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        response({
-          error: "access_denied",
-          error_description: `refresh_token=${secret}`,
-          error_uri: "https://auth.example.test/errors/access_denied",
-          session_state: "must-not-be-returned",
-          ignored_secret: "must-not-be-returned",
-        }, 400),
-      ),
-    );
-
-    const result = await waitForDeviceCodeLogin(OAUTH_METADATA, "client-id", {
-      device_code: "device-code",
-      user_code: "ABCD",
-      verification_uri: "https://auth.example.test/device",
-      expires_in: 60,
-      interval: 1,
-    }, undefined, "DEVICE123");
-
-    expect(result).toEqual({ error: "access_denied" });
-    expect(JSON.stringify(result)).not.toContain(secret);
-    expect(JSON.stringify(result)).not.toContain("must-not-be-returned");
   });
 
   it("sanitizes homeserver identity errors", async () => {
@@ -1155,26 +909,8 @@ describe("Matrix 42 OAuth migration", () => {
       client_uri: "https://telecrypt.io/",
       application_type: "web",
       redirect_uris: ["https://telecrypt.io/callback"],
-      grant_types: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+      grant_types: ["authorization_code", "refresh_token"],
       token_endpoint_auth_method: "none",
     });
-  });
-
-  it("uses Matrix 42's stable device scope", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      response({
-        device_code: "device-code",
-        user_code: "ABCD",
-        verification_uri: "https://auth.example.test/device",
-        expires_in: 600,
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await startDeviceCodeLogin(OAUTH_METADATA, "client-id", "DEVICE123");
-
-    const request = fetchMock.mock.calls[0][1] as RequestInit;
-    const body = new URLSearchParams(String(request.body));
-    expect(body.get("scope")).toBe("urn:matrix:client:api:* urn:matrix:client:device:DEVICE123");
   });
 });

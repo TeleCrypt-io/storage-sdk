@@ -3,10 +3,6 @@ import { randomBytes } from "node:crypto";
 import { inspect, promisify } from "node:util";
 import {
   discoverOidcIssuer,
-  isDeviceAccessTokenError,
-  registerClient,
-  startDeviceCodeLogin,
-  waitForDeviceCodeLogin,
   whoAmI,
 } from "../../src/core/oidc.js";
 import { approveDeviceCodeViaHttp } from "./oidcApproval.js";
@@ -100,29 +96,74 @@ function isProvisioningRace(error: unknown): boolean {
   return /(?:failed to provision(?: device)?|user not found|failed to create device)/i.test(message);
 }
 
-async function loginViaDeviceCode(
+export async function loginViaDeviceCode(
   username: string,
   password: string,
   deviceId: string,
 ): Promise<DeviceLogin> {
   const authMetadata = await discoverOidcIssuer(HOMESERVER);
-  const clientId = await registerClient(authMetadata, {
-    clientName: "TeleCrypt.io disposable test",
-    clientUri: "http://localhost:1234/",
-    applicationType: "native",
-    redirectUris: ["http://localhost:1234/callback"],
-    contacts: undefined,
-    tosUri: undefined,
-    policyUri: undefined,
+  if (!authMetadata.device_authorization_endpoint) {
+    throw new Error("throwaway MAS does not advertise device_authorization_endpoint");
+  }
+  const regRes = await fetch(authMetadata.registration_endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      client_name: "TeleCrypt.io disposable test",
+      client_uri: "http://localhost:1234/",
+      application_type: "native",
+      redirect_uris: ["http://localhost:1234/callback"],
+      grant_types: ["authorization_code", "refresh_token", "urn:ietf:params:oauth:grant-type:device_code"],
+      response_types: ["code"],
+      token_endpoint_auth_method: "none",
+    }),
   });
-  const session = await startDeviceCodeLogin(authMetadata, clientId, deviceId);
+  if (!regRes.ok) throw new Error(`test OIDC client registration failed (${regRes.status})`);
+  const { client_id: clientId } = (await regRes.json()) as { client_id: string };
+
+  const devRes = await fetch(authMetadata.device_authorization_endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      client_id: clientId,
+      scope: `urn:matrix:client:api:* urn:matrix:client:device:${deviceId}`,
+    }),
+  });
+  if (!devRes.ok) throw new Error(`test device authorization failed (${devRes.status})`);
+  const session = (await devRes.json()) as {
+    device_code: string;
+    user_code: string;
+    interval?: number;
+    expires_in: number;
+  };
+
+  const pollToken = async (): Promise<{ access_token: string }> => {
+    const deadline = Date.now() + session.expires_in * 1000;
+    const stepMs = Math.max(500, (session.interval ?? 1) * 1000);
+    while (Date.now() < deadline) {
+      const tokRes = await fetch(authMetadata.token_endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+          device_code: session.device_code,
+          client_id: clientId,
+        }),
+      });
+      const body = (await tokRes.json()) as { access_token?: string; error?: string; error_description?: string };
+      if (tokRes.ok && body.access_token) return { access_token: body.access_token };
+      if (body.error !== "authorization_pending" && body.error !== "slow_down") {
+        throw new Error(`device-code login failed (${body.error ?? tokRes.status}): ${body.error_description ?? "no description"}`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, stepMs));
+    }
+    throw new Error("device-code login timed out");
+  };
+
   const [result] = await Promise.all([
-    waitForDeviceCodeLogin(authMetadata, clientId, session),
+    pollToken(),
     approveDeviceCodeViaHttp(username, password, session.user_code),
   ]);
-  if (isDeviceAccessTokenError(result)) {
-    throw new Error(`device-code login failed (${result.error}): ${result.error_description ?? "no description"}`);
-  }
 
   const identity = await whoAmI(HOMESERVER, result.access_token, "localhost:8008");
   if (identity.deviceId !== deviceId) {

@@ -1,25 +1,15 @@
 import { sanitizeDiagnosticText } from "./diagnostics.js";
 export { sanitizeDiagnosticText } from "./diagnostics.js";
 /**
- * Shared OIDC/MAS login building blocks — used by BOTH the CLI (device-code
- * grant) and the web UI (authorization-code + PKCE). Browser-safe (no
- * node:fs/path/v8/process/commander/fake-indexeddb): browser state is only
- * touched when the PKCE functions are called by the web adapter. Importing
- * this module under Node is safe; the CLI uses the device-code functions,
- * which are plain fetch calls.
+ * Browser OIDC/MAS authorization-code + PKCE building blocks for Storage Web
+ * and other JavaScript clients.
  */
 import {
-  generateScope,
-  type DeviceAuthorizationResponse,
-  type DeviceAccessTokenResponse,
-  type DeviceAccessTokenError,
   type BearerTokenResponse as OAuthBearerTokenResponse,
   type OAuthRegistrationRequest,
   type ValidatedAuthMetadata,
-  isValidDeviceAccessTokenResponse,
   normalizeBearerTokenResponseTokenType,
   validateBearerTokenResponse,
-  validateDeviceAuthorizationResponse,
   validateRegistrationResponse,
   OAuthGrantType,
   OAuth2,
@@ -46,7 +36,7 @@ export type OidcClientConfig = Omit<ValidatedAuthMetadata, "revocation_endpoint"
   revocation_endpoint?: string;
 };
 
-export type { DeviceAuthorizationResponse, DeviceAccessTokenResponse, DeviceAccessTokenError, AccessTokens, TokenRefreshFunction };
+export type { AccessTokens, TokenRefreshFunction };
 
 /** The bearer response retained by the browser authorization-code API. */
 export type BearerTokenResponse = OAuthBearerTokenResponse & { scope: string };
@@ -80,7 +70,6 @@ const OIDC_CLEANUP_TIMEOUT_MS = 30_000;
 const LEGACY_MATRIX_SCOPE_PREFIX = "urn:matrix:client:";
 const MSC2967_MATRIX_SCOPE_PREFIX = "urn:matrix:org.matrix.msc2967.client:";
 const MATRIX_SCOPE_PREFIXES = [LEGACY_MATRIX_SCOPE_PREFIX, MSC2967_MATRIX_SCOPE_PREFIX] as const;
-const deviceAuthorizationDeviceIds = new WeakMap<object, string>();
 const SAFE_OAUTH_ERROR_CODES = new Set([
   "invalid_request",
   "invalid_client",
@@ -124,17 +113,6 @@ class OidcRequestCancelledError extends Error {
     this.name = "OidcRequestCancelledError";
   }
 }
-
-/** A local response-consistency failure that must remain distinguishable from
- * a sanitized provider/transport failure. The message is fixed and contains
- * no provider-controlled data. */
-class OidcValidationError extends StorageError {
-  constructor(message: string) {
-    super(message);
-    this.name = "OidcValidationError";
-  }
-}
-
 
 class OidcResponseError extends Error {
   readonly status: number;
@@ -491,31 +469,6 @@ async function requestWithTimeout<T>(
   }
 }
 
-function abortableDelay(milliseconds: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) return Promise.reject(new OidcRequestCancelledError("device authorization"));
-  return new Promise((resolve, reject) => {
-    let timer: ReturnType<typeof setTimeout>;
-    let remaining = milliseconds;
-    const abort = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      reject(new OidcRequestCancelledError("device authorization"));
-    };
-    const schedule = (): void => {
-      if (remaining <= 0) {
-        signal?.removeEventListener("abort", abort);
-        resolve();
-        return;
-      }
-      const delay = Math.min(remaining, 2_147_483_647);
-      remaining -= delay;
-      timer = setTimeout(schedule, delay);
-    };
-    signal?.addEventListener("abort", abort, { once: true });
-    schedule();
-  });
-}
-
 function parseHttpUrl(value: unknown, name: string, allowQuery = false): URL {
   const text = requireOpaqueString(value, name);
   let parsed: URL;
@@ -617,46 +570,6 @@ function validateTrustedAuthMetadata(value: unknown): OidcClientConfig {
     }
   }
   return metadata;
-}
-
-function validateDeviceAuthorizationSession(value: unknown, issuer: string): DeviceAuthorizationResponse {
-  try {
-    validateDeviceAuthorizationResponse(value);
-  } catch (error) {
-    throw new StorageError("OIDC device authorization returned an invalid response", { cause: error });
-  }
-  const session = value as DeviceAuthorizationResponse;
-  requireOpaqueString(session.device_code, "device code");
-  requireOpaqueString(session.user_code, "user code");
-  if (parseSafeRedirectUri(session.verification_uri, "verification URI").origin !== new URL(issuer).origin) throw new StorageError("OIDC verification URI does not match issuer origin");
-  if (session.verification_uri_complete !== undefined) {
-    if (parseSafeRedirectUri(session.verification_uri_complete, "complete verification URI").origin !== new URL(issuer).origin) throw new StorageError("OIDC verification URI does not match issuer origin");
-  }
-  if (
-    !Number.isSafeInteger(session.expires_in) ||
-    session.expires_in <= 0
-  ) {
-    throw new StorageError("OIDC device authorization returned an invalid expiry");
-  }
-  if (
-    session.interval !== undefined &&
-    (!Number.isSafeInteger(session.interval) || session.interval <= 0)
-  ) {
-    throw new StorageError("OIDC device authorization returned an invalid polling interval");
-  }
-  return session;
-}
-
-function validateDeviceAccessTokenResponse(value: unknown): DeviceAccessTokenResponse {
-  if (!isValidDeviceAccessTokenResponse(value)) {
-    throw new StorageError("OIDC device authorization returned an invalid token response");
-  }
-  const response = value as DeviceAccessTokenResponse;
-  if (response.token_type.toLowerCase() !== "bearer") {
-    throw new StorageError("OIDC device authorization returned an invalid token type");
-  }
-  validateTokenBounds(response, "device authorization");
-  return response;
 }
 
 function validateTokenBounds(value: {
@@ -797,14 +710,10 @@ export async function registerClient(
   try {
     const safeAuthMetadata = validateTrustedAuthMetadata(authMetadata);
     const safeMetadata = validateRegistrationMetadata(metadata);
-    const defaultGrantTypes: string[] = [
+    const grantTypes: string[] = [
       OAuthGrantType.AuthorizationCode,
       OAuthGrantType.RefreshToken,
     ];
-    if (safeAuthMetadata.grant_types_supported.includes(OAuthGrantType.DeviceAuthorization)) {
-      defaultGrantTypes.push(OAuthGrantType.DeviceAuthorization);
-    }
-    const grantTypes = defaultGrantTypes;
     if (grantTypes.some((grantType) => !safeAuthMetadata.grant_types_supported.includes(grantType))) {
       throw new StorageError("OIDC dynamic client registration is not supported");
     }
@@ -876,213 +785,7 @@ export async function registerClient(
 }
 
 // ---------------------------------------------------------------------------
-// Device-code grant (RFC 8628) — the CLI's login flow. Plain `fetch` calls
-// under the hood (matrix-js-sdk's supported OAuth helpers), nothing
-// browser-only.
-// ---------------------------------------------------------------------------
-
-/**
- * Starts a device-code authorization session. `deviceId` is caller-chosen
- * (unlike the authorization-code flow, where the SDK picks a random one) so
- * it can be reused as this Matrix device's `device_id` throughout —
- * `generateScope(deviceId)` embeds it in the requested stable Matrix OAuth
- * scope.
- */
-export async function startDeviceCodeLogin(
-  authMetadata: OidcClientConfig,
-  clientId: string,
-  deviceId: string,
-  signal?: AbortSignal,
-): Promise<DeviceAuthorizationResponse> {
-  try {
-    const safeAuthMetadata = validateTrustedAuthMetadata(authMetadata);
-    const safeClientId = requireClientId(clientId);
-    requireDeviceId(deviceId);
-    const scope = generateScope(deviceId);
-    const endpoint = safeAuthMetadata.device_authorization_endpoint;
-    if (!endpoint) throw new StorageError("OIDC device authorization is not supported");
-    const trustedEndpoint = exactEndpoint(endpoint, "device authorization endpoint");
-    const { response, body, responseText } = await requestWithTimeout(
-      trustedEndpoint,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        body: new URLSearchParams({ client_id: safeClientId, scope }).toString(),
-        redirect: "manual",
-      },
-      "device authorization",
-      async (response, requestSignal) => {
-        await assertNoRedirect(response, trustedEndpoint, "device authorization");
-        const body = await readJsonResponse(response, "device authorization", requestSignal);
-        return {
-          response,
-          body: body.value,
-          responseText: body.text,
-        };
-      },
-      OIDC_REQUEST_TIMEOUT_MS,
-      signal,
-    );
-    if (!response.ok) {
-      throw providerResponseFailure(
-        "device authorization",
-        response,
-        responseText ?? "",
-        "OIDC device authorization failed",
-      );
-    }
-    let session: DeviceAuthorizationResponse;
-    try {
-      session = validateDeviceAuthorizationSession(body, safeAuthMetadata.issuer);
-    } catch (error) {
-      throw responseValidationFailure(
-        "device authorization",
-        response,
-        responseText ?? "",
-        error,
-      );
-    }
-    ensureOidcNotCancelled(signal, "device authorization");
-    // Keep the requested device binding attached to this in-memory session
-    // without changing the RFC response shape or serializing it into logs.
-    deviceAuthorizationDeviceIds.set(session as unknown as object, deviceId);
-    return session;
-  } catch (err) {
-    if (err instanceof AggregateError) throw err;
-    throw formatProviderFailure("device authorization", err);
-  }
-}
-
-/**
- * Polls the token endpoint until the device-code session is approved (or
- * denied/expired) — see matrix-js-sdk's `waitForDeviceAuthorization` for the
- * RFC 8628 polling semantics (honours `interval`/`expires_in`,
- * `authorization_pending`/`slow_down`). Sessions returned by
- * startDeviceCodeLogin carry their binding in memory; reconstructed sessions
- * must provide expectedDeviceId and are rejected before polling when no
- * binding is available.
- */
-export async function waitForDeviceCodeLogin(
-  authMetadata: OidcClientConfig,
-  clientId: string,
-  session: DeviceAuthorizationResponse,
-  signal?: AbortSignal,
-  expectedDeviceId?: string,
-): Promise<DeviceAccessTokenResponse | DeviceAccessTokenError> {
-  try {
-    if (signal?.aborted) throw new OidcRequestCancelledError("device authorization");
-    const safeAuthMetadata = validateTrustedAuthMetadata(authMetadata);
-    const safeClientId = requireClientId(clientId);
-    const safeSession = validateDeviceAuthorizationSession(session, safeAuthMetadata.issuer);
-    const requestedDeviceId = expectedDeviceId ?? deviceAuthorizationDeviceIds.get(session as unknown as object);
-    if (requestedDeviceId === undefined) {
-      throw new StorageError("OIDC device authorization requires an expected device ID");
-    }
-    requireDeviceId(requestedDeviceId);
-    const endpoint = exactEndpoint(safeAuthMetadata.token_endpoint, "token endpoint");
-    let interval = (safeSession.interval ?? 5) * 1000;
-    const expiration = Date.now() + safeSession.expires_in * 1000;
-    do {
-      const remaining = expiration - Date.now();
-      if (remaining <= 0) {
-        ensureOidcNotCancelled(signal, "device authorization");
-        return { error: "expired" };
-      }
-      const { response, body, responseText } = await requestWithTimeout(
-        endpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            device_code: safeSession.device_code,
-            grant_type: OAuthGrantType.DeviceAuthorization,
-            client_id: safeClientId,
-          }).toString(),
-          redirect: "manual",
-        },
-        "device authorization",
-        async (response, requestSignal) => {
-          await assertNoRedirect(response, endpoint, "device authorization");
-          const body = await readJsonResponse(response, "device authorization", requestSignal);
-          return {
-            response,
-            body: body.value,
-            responseText: body.text,
-          };
-        },
-        Math.min(OIDC_REQUEST_TIMEOUT_MS, remaining),
-        signal,
-        true,
-      );
-      if (!response.ok && !isRecord(body)) {
-        throw providerResponseFailure(
-          "device authorization",
-          response,
-          responseText ?? "",
-          "OIDC device authorization returned an invalid response",
-        );
-      }
-      if (response.ok) {
-        try {
-          const tokenResponse = validateDeviceAccessTokenResponse(body);
-          if (
-            !requestedDeviceId ||
-            typeof tokenResponse.scope !== "string" ||
-            !scopeMatchesDevice(tokenResponse.scope, requestedDeviceId)
-          ) {
-            throw new OidcValidationError("OIDC device authorization returned an unexpected granted scope");
-          }
-          return tokenResponse;
-        } catch (error) {
-          if (error instanceof OidcRequestCancelledError) throw error;
-          throw responseValidationFailure(
-            "device authorization",
-            response,
-            responseText ?? "",
-            error,
-          );
-        }
-      }
-      const error = isRecord(body) && typeof body.error === "string" ? body.error : undefined;
-      switch (error) {
-        case "authorization_pending":
-          break;
-        case "slow_down":
-          interval += 5000;
-          break;
-        case "access_denied":
-        case "expired_token":
-          ensureOidcNotCancelled(signal, "device authorization");
-          return { error: SAFE_OAUTH_ERROR_CODES.has(error) ? error : "provider_error" };
-        default:
-          ensureOidcNotCancelled(signal, "device authorization");
-          throw providerResponseFailure(
-            "device authorization",
-            response,
-            responseText ?? "",
-            "OIDC device authorization returned an unknown provider error",
-          );
-      }
-      await abortableDelay(Math.min(interval, Math.max(0, expiration - Date.now())), signal);
-    } while (Date.now() < expiration);
-    ensureOidcNotCancelled(signal, "device authorization");
-    return { error: "expired" };
-  } catch (err) {
-    if (err instanceof OidcValidationError || err instanceof AggregateError) throw err;
-    throw formatProviderFailure("device authorization", err);
-  }
-}
-
-export function isDeviceAccessTokenError(
-  result: DeviceAccessTokenResponse | DeviceAccessTokenError,
-): result is DeviceAccessTokenError {
-  return typeof (result as DeviceAccessTokenError).error === "string";
-}
-
-// ---------------------------------------------------------------------------
-// Authorization code + PKCE — the web UI's login flow. Browser-only when
-// actually called because its one-time context is held in sessionStorage —
-// never called from the CLI.
+// Authorization code + PKCE — the web UI's login flow.
 // ---------------------------------------------------------------------------
 
 /**

@@ -12,21 +12,17 @@
 # appended separately by up.sh, and test/harness/users.ts / ui/test/e2e/testUsers.ts,
 # which provision accounts via `mas-cli manage register-user`).
 
-# Include the reviewed MSC3089 marker in invite stripped-state. Synapse 1.159
-# replaced the deprecated room_invite_state_types setting with this keyed
-# pre-join list; without the purpose marker an invited client cannot identify a
-# storage tree until it joins. Keep Synapse's default pre-join events and add
-# the purpose/parent events needed to classify top-level storage invites.
+# Include the vault purpose marker in invite stripped-state so invited clients
+# can classify single-room storage vaults before joining.
 room_prejoin_state:
   additional_event_types:
     - org.matrix.msc3088.purpose
-    - m.space.parent
 
 # Account provisioning remains MAS-owned. Synapse assigns the supported native
 # user type when it provisions each new local test account.
 user_types:
-  extra_user_types: [free, paid, paid_over_quota]
-  default_user_type: paid
+  extra_user_types: [free, team, business, business_plus, max, billing_locked]
+  default_user_type: team
 
 modules:
   - module: tc_controller.TcController

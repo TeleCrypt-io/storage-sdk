@@ -7,7 +7,6 @@ export * from "./constants.js";
 export { cancelResponseBody, readResponseBody, ResponseBodyReadError } from "./http.js";
 export type { ResponseBody, ResponseBodyOptions } from "./http.js";
 export {
-  isStorageTreeRoom,
   isStorageVaultRoom,
   isValidName,
   isValidPath,
