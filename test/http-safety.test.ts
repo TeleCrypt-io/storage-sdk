@@ -221,8 +221,9 @@ describe("HTTP cancellation", () => {
   });
 
   it("bounds an operation whose promise ignores its deadline signal", async () => {
-    const storage = { keySafe: { requireReady: async () => undefined },
-      listTrees: () => new Promise<never>(() => undefined),
+    const storage = {
+      keySafe: { requireReady: () => new Promise<never>(() => undefined) },
+      listVaultRooms: () => [],
     } as never;
     const started = Date.now();
     await expect(listVaults(storage, { timeoutMs: 10 })).rejects.toThrow("operation cancelled");

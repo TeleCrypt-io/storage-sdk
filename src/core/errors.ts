@@ -124,11 +124,11 @@ export class UploadPartialError extends MutationPartialError {
   readonly backupState: "pending" | "settled" | "not-required";
   readonly outcome: "incomplete" | "committed-unobserved" | "pending-backup";
   constructor(outcome: UploadPartialError["outcome"], receipt: UploadReceipt, cause: unknown, backupSettled = false) {
-    super("file upload", [receipt.mediaId, receipt.fileId, receipt.listingEventId].filter((id): id is string => !!id),
+    super("file upload", [receipt.mediaId, receipt.fileId].filter((id): id is string => !!id),
       outcome === "incomplete"
-        ? "media accepted; attachment/listing incomplete. Retain the receipt and reconcile or explicitly clean up before retrying"
+        ? "media accepted; encrypted attachment event incomplete. Retain the receipt and reconcile or explicitly clean up before retrying"
         : outcome === "committed-unobserved"
-          ? "listing published but not observed locally. Refresh or settle backup; do not upload again"
+          ? "attachment published but not observed locally. Refresh or settle backup; do not upload again"
           : "upload committed; exact key backup is pending. Retry backup; do not upload again",
       { cause, treeId: receipt.treeId, backupTargets: receipt.fileId ? [{ ...receipt, metadataEventId: receipt.metadataEventId ?? receipt.fileId }] : [] });
     this.uploadReceipt = { ...receipt };

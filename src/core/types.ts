@@ -1,24 +1,19 @@
-/** The typed result contract for every `core/operations.ts` function. */
+/** Typed result contracts for the single-encrypted-room-per-vault Storage SDK. */
 
 export interface VaultInfo {
   id: string;
   name: string;
 }
 
-/** A nested directory node inside a vault. */
-export interface FolderInfo {
-  id: string;
-  name: string;
-}
-
 export interface FileInfo {
   id: string;
+  /** Clean relative POSIX path inside the vault (e.g. "docs/notes.txt"). */
   name: string;
   ownerUserId: string;
   mimetype?: string;
+  size?: number;
 }
 
-/** File listing information paired with current native room action availability. */
 export interface ListedFileInfo extends FileInfo {
   canRename: boolean;
   canDelete: boolean;
@@ -32,17 +27,14 @@ export interface Member {
 
 export type TreeRole = "viewer" | "editor" | "owner";
 
-/** Current native Matrix capabilities for actions in a tree room. */
 export interface TreeActionCapabilities {
   renameTree: boolean;
   uploadFile: boolean;
   renameFile: boolean;
-  createSubfolder: boolean;
   deleteTree: boolean;
   inviteMembers: boolean;
 }
 
-/** Current native Matrix capabilities for actions against one room member. */
 export interface MemberActionCapabilities {
   canShare: Record<TreeRole, boolean>;
   canChangeRole: Record<TreeRole, boolean>;
@@ -78,7 +70,6 @@ export interface RenameResult {
   backupTarget?: { treeId: string; fileId?: string; metadataEventId?: string };
 }
 
-/** Bytes in/out are always `Uint8Array` — never a file path. */
 export interface DownloadedFile {
   bytes: Uint8Array;
   mimetype: string;
@@ -95,14 +86,6 @@ export interface FileDetails {
 }
 
 export interface VaultDetails {
-  name: string;
-  id: string;
-  createdAt: string | null;
-  memberCount: number | null;
-}
-
-/** Details for a nested directory node inside a vault. */
-export interface FolderDetails {
   name: string;
   id: string;
   createdAt: string | null;
